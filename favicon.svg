@@ -1,1 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#1e1b4b" />
+    </linearGradient>
+    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="star" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+  </defs>
 
+  <rect width="64" height="64" rx="16" fill="url(#bg)" />
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="none" stroke="url(#ring)" stroke-width="2" opacity="0.55" />
+
+  <circle cx="32" cy="32" r="21" fill="none" stroke="url(#ring)" stroke-width="2.2" opacity="0.85" />
+  <ellipse cx="32" cy="32" rx="10" ry="21" fill="none" stroke="#60a5fa" stroke-width="1.5" opacity="0.5" />
+  <line x1="11" y1="32" x2="53" y2="32" stroke="#60a5fa" stroke-width="1.5" opacity="0.5" />
+
+  <path d="M32 10 L36.8 27.2 L54 32 L36.8 36.8 L32 54 L27.2 36.8 L10 32 L27.2 27.2 Z" fill="url(#star)" />
+  <circle cx="32" cy="32" r="3.6" fill="#0f172a" />
+</svg>
