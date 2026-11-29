@@ -1,4 +1,4 @@
-// app.js — 유니코드 현미경 Pro 핵심 엔진
+// app.js — Unicode Atlas 핵심 엔진
 (() => {
   const { BLOCKS, EXTRA_PDF_BLOCKS, PRESETS, RANDOM_POOLS } = window.UNICODE_DATA;
   const MEANINGS = window.CHAR_MEANINGS || {};
@@ -308,7 +308,7 @@
     ctx.restore();
   }
 
-  // --- 세계지도 (Leaflet) 초기화 및 업데이트 ---
+  // --- 세계지도 (Leaflet + OpenStreetMap) 초기화 및 업데이트 ---
   function initMap() {
     if (typeof L === "undefined") return;
     map = L.map("world-map", {
@@ -325,11 +325,18 @@
   function updateMapTiles() {
     if (!map) return;
     const isDark = document.documentElement.getAttribute("data-theme") !== "light";
-    const url = isDark
-      ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-      : "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png";
-    if (tileLayer) map.removeLayer(tileLayer);
-    tileLayer = L.tileLayer(url, { subdomains: "abcd", maxZoom: 18 }).addTo(map);
+    if (!tileLayer) {
+      tileLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 18,
+        attribution: "&copy; OpenStreetMap"
+      }).addTo(map);
+    }
+    const pane = map.getPane("tilePane");
+    if (pane) {
+      pane.style.filter = isDark
+        ? "invert(100%) hue-rotate(180deg) brightness(90%) contrast(88%) saturate(70%)"
+        : "none";
+    }
   }
 
   function updateMapLocation(block) {
