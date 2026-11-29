@@ -1,2 +1,2 @@
 🧭 Unicode Atlas
-https://simbaekho.github.io/unicode-viewer
+https://simbaekho.github.io/unicode-atlas
