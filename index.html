@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Unicode Atlas — 세계 문자 탐험 &amp; 공식 PDF</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg?v=1" />
+  <meta name="theme-color" content="#0b1020" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;700;800&display=swap" rel="stylesheet" />
@@ -16,7 +18,7 @@
     <!-- 헤더 -->
     <header class="app-header">
       <div class="brand">
-                <h1>🧭 Unicode Atlas</h1>
+        <h1>🧭 Unicode Atlas</h1>
         <p>No-Tofu 렌더러 · 상형문자 사전 · 세계지도 · 공식 PDF</p>
       </div>
       <button id="theme-toggle" class="btn btn-sm" type="button">☀️ 라이트</button>
@@ -200,7 +202,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <!-- 스크립트 순서 중요: 지도 라이브러리 -> 데이터 -> 뜻 사전 -> 앱 엔진 -->
+  <!-- 스크립트 순서 중요: 지도 라이브러리 -> 데이터 -> 뜻 사전 -> 확장팩 -> 앱 엔진 -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="data.js"></script>
   <script src="meanings.js"></script>
