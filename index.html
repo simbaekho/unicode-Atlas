@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>유니코드 현미경 Pro — 문자 탐험 & 세계지도</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <!-- 세계지도(Leaflet) CDN -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-container">
+    <!-- 헤더 -->
+    <header class="app-header">
+      <div class="brand">
+        <h1>🔬 유니코드 현미경 Pro</h1>
+        <p>No-Tofu 렌더러 · 상형문자 사전 · 세계지도 · 공식 PDF</p>
+      </div>
+      <button id="theme-toggle" class="btn btn-sm" type="button">☀️ 라이트</button>
+    </header>
+
+    <!-- 입력 & 랜덤 뽑기 카드 -->
+    <section class="card">
+      <div class="search-row">
+        <input id="char-input" type="text" placeholder="문자(𓋹), 깨진 네모(□), 코드(U+2B93) 또는 문장 입력" autocomplete="off" />
+        <button id="btn-inspect" class="btn btn-primary" type="button">분석</button>
+      </div>
+
+      <div class="random-row">
+        <select id="random-category" aria-label="랜덤 카테고리">
+          <option value="all">🎲 전체 랜덤 뽑기</option>
+          <option value="hieroglyphs">𓋹 상형·표의문자 (뜻 포함)</option>
+          <option value="ancient">🏺 고대·사멸 문자</option>
+          <option value="astro">🔭 천문·기상·연금술</option>
+          <option value="world">🌏 세계 희귀 문자</option>
+          <option value="invisible">👻 투명·제어 문자</option>
+          <option value="symbols">➡️ 특수 화살표·기호</option>
+        </select>
+        <button id="btn-random" class="btn" type="button">🎲 뽑기</button>
+      </div>
+
+      <div id="preset-list" class="preset-list"></div>
+    </section>
+
+    <!-- 여러 글자 입력 시 분해 바 -->
+    <section id="string-strip-card" class="card hidden">
+      <div class="card-title">
+        <span>🔍 문자열 분해 (<span id="string-count">0</span>자)</span>
+        <small style="color: var(--text-muted); font-weight: 400;">글자를 눌러 개별 분석</small>
+      </div>
+      <div id="string-strip" class="string-strip"></div>
+    </section>
+
+    <!-- 메인 탭 -->
+    <nav class="tab-bar" role="tablist">
+      <button class="tab-btn active" data-tab="inspect" type="button">🔬 상세 &amp; 지도</button>
+      <button class="tab-btn" data-tab="block" type="button">🧩 블록 전체 보기</button>
+      <button class="tab-btn" data-tab="saved" type="button">📖 내 도감</button>
+    </nav>
+
+    <!-- 탭 1: 상세 분석 & 세계지도 -->
+    <main id="tab-inspect">
+      <!-- 캔버스 스튜디오 -->
+      <section class="card">
+        <div class="studio-layout">
+          <div class="canvas-box">
+            <canvas id="glyph-canvas" width="400" height="400"></canvas>
+          </div>
+
+          <div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+              <span id="char-code-display" class="code-badge">U+132F9</span>
+              <span id="font-status-badge" class="badge">폰트 준비 중...</span>
+            </div>
+            <h2 id="char-name-display">앙크 (Ankh) — 생명</h2>
+            <p id="char-en-name">EGYPTIAN HIEROGLYPH S034</p>
+
+            <div class="action-grid">
+              <button id="btn-copy-char" class="btn btn-sm" type="button">📋 문자 복사</button>
+              <button id="btn-download-png" class="btn btn-sm" type="button">🖼️ 투명 PNG</button>
+              <button id="btn-toggle-guides" class="btn btn-sm" type="button">📐 기준선 ON</button>
+              <button id="btn-bookmark" class="btn btn-sm" type="button">☆ 도감 저장</button>
+            </div>
+
+            <div id="tofu-warning" class="warning-box hidden"></div>
+          </div>
+        </div>
+
+        <div class="step-nav">
+          <button id="btn-prev-16" class="btn btn-sm" type="button">▲ -16</button>
+          <button id="btn-prev-1" class="btn btn-sm" type="button">◀ 이전</button>
+          <button id="btn-next-1" class="btn btn-sm" type="button">다음 ▶</button>
+          <button id="btn-next-16" class="btn btn-sm" type="button">▼ +16</button>
+        </div>
+      </section>
+
+      <!-- 상형·표의문자 뜻 & 해독 카드 -->
+      <section id="meaning-card" class="card">
+        <div class="card-title">
+          <span>🏺 문자 뜻 &amp; 해독</span>
+          <span id="meaning-reading-badge" class="badge">읽기 정보</span>
+        </div>
+        <p id="meaning-text" class="meaning-text"></p>
+        <div id="external-links" class="action-grid"></div>
+      </section>
+
+      <!-- 문자군 설명 & 세계지도 카드 -->
+      <section class="card">
+        <div class="card-title">
+          <span id="script-title">문자군 정보</span>
+          <span id="script-status-badge" class="badge">상태</span>
+        </div>
+
+        <div class="meta-list">
+          <div class="meta-item">
+            <span>사용 시대</span>
+            <strong id="script-era">-</strong>
+          </div>
+          <div class="meta-item">
+            <span>사용 지역</span>
+            <strong id="script-region">-</strong>
+          </div>
+        </div>
+
+        <p id="script-desc" class="meaning-text"></p>
+
+        <div class="map-wrapper">
+          <div id="world-map"></div>
+          <div id="map-global-overlay" class="map-overlay hidden"></div>
+        </div>
+
+        <button id="btn-jump-block-tab" class="btn btn-full" type="button">
+          🧩 이 문자군 전체를 깨짐 없이 모아보기 →
+        </button>
+      </section>
+
+      <!-- 유니코드 협회 공식 PDF 차트 -->
+      <section class="card">
+        <div class="card-title">
+          <span>📄 유니코드 협회 공식 PDF 차트</span>
+          <span id="pdf-block-label" class="badge">U13000.pdf</span>
+        </div>
+        <div class="action-grid">
+          <a id="btn-open-pdf" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener">↗ 공식 PDF 바로 열기</a>
+          <button id="btn-toggle-pdf-preview" class="btn btn-sm" type="button">👁️ 웹 미리보기 열기</button>
+        </div>
+        <div id="pdf-preview-box" class="pdf-preview-box hidden">
+          <iframe id="pdf-iframe" title="Unicode Official PDF Chart"></iframe>
+        </div>
+      </section>
+
+      <!-- 개발자 인코딩 치트시트 -->
+      <section class="card">
+        <div class="card-title">
+          <span>💻 인코딩 &amp; 개발자 코드</span>
+          <small style="color: var(--text-muted); font-weight: 400;">클릭 시 복사</small>
+        </div>
+        <div id="dev-codes" class="dev-grid"></div>
+      </section>
+    </main>
+
+    <!-- 탭 2: 문자군(블록) 전체 깨짐 방지 뷰어 -->
+    <section id="tab-block" class="card hidden">
+      <div class="card-title">
+        <span>🧩 문자군 전체 뷰어 (No-Tofu)</span>
+        <span id="block-font-badge" class="badge">Noto 폰트 적용</span>
+      </div>
+
+      <div class="block-toolbar">
+        <select id="block-selector" aria-label="유니코드 블록 선택"></select>
+        <div id="block-gallery-meta" style="font-size: 0.8rem; color: var(--text-muted);"></div>
+      </div>
+
+      <div id="block-pagination-top" class="pagination-bar"></div>
+      <div id="block-grid" class="block-grid"></div>
+      <div id="block-pagination-bottom" class="pagination-bar"></div>
+    </section>
+
+    <!-- 탭 3: 내 도감 & 최근 기록 -->
+    <section id="tab-saved" class="hidden">
+      <div class="card">
+        <div class="card-title">
+          <span>⭐ 저장한 유니코드 도감</span>
+        </div>
+        <div id="saved-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>🕒 최근 탐험 기록</span>
+          <button id="btn-clear-recent" class="btn btn-sm" type="button">기록 비우기</button>
+        </div>
+        <div id="recent-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- 스크립트 순서 중요: 지도 라이브러리 -> 데이터 -> 뜻 사전 -> 앱 엔진 -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="data.js"></script>
+  <script src="meanings.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
