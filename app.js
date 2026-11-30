@@ -1,4 +1,4 @@
-// app.js — Unicode Atlas 핵심 엔진 (목록형 + 유니코드 평면표 듀얼 뷰어 탑재)
+// app.js — Unicode Atlas 핵심 엔진 (목록형 + 평면표 듀얼 뷰어 + 초대형 문자 자동 축소 Auto-Fit 탑재)
 (() => {
   const { BLOCKS, EXTRA_PDF_BLOCKS, PRESETS, RANDOM_POOLS } = window.UNICODE_DATA;
   const MEANINGS = window.CHAR_MEANINGS || {};
@@ -17,7 +17,7 @@
   // 블록 탐색 모드 ('list' | 'plane') 및 평면표 상태
   let blockViewMode = loadStorage("unicode_atlas_block_mode", "plane");
   let selectedPlaneRange = null;
-  let rawRange = null; // 미등록/원시 구역 직접 탐색 시 사용
+  let rawRange = null;
   const PLANE_RANGES = [];
 
   const loadedFonts = new Set(["Noto Sans KR"]);
@@ -126,12 +126,42 @@
     }
   }
 
-  // --- 평면표 전용 스타일 동적 주입 (style.css 수정 불필요) ---
+  // --- 평면표 & 타일 오버플로우 방지 스타일 동적 주입 ---
   function injectPlaneTableStyles() {
     if (document.getElementById("plane-table-styles")) return;
     const style = document.createElement("style");
     style.id = "plane-table-styles";
     style.textContent = `
+      /* 초대형 문자(쐐기문자·이집트 상형문자 등) 타일 이탈 방지 */
+      .block-tile {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        overflow: hidden !important;
+        min-width: 0 !important;
+        position: relative !important;
+      }
+      .block-tile .tile-glyph {
+        flex: 1 1 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        white-space: nowrap;
+        line-height: 1.05;
+        transform-origin: center center;
+        will-change: transform;
+      }
+      .block-tile .tile-code {
+        position: relative;
+        z-index: 2;
+        flex-shrink: 0;
+        margin-top: 2px;
+      }
+      .block-tile .meaning-dot {
+        z-index: 3;
+      }
+
       .block-mode-switch {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -331,7 +361,7 @@
   }
 
   // --- Google Noto 웹폰트 동적 로딩 ---
-  async function loadNotoFont(fontName, sampleChar) {
+  async function loadNotoFont(fontName, sampleText) {
     if (!fontName) return "Noto Sans";
     const cleanName = fontName.trim();
     if (!loadedFonts.has(cleanName)) {
@@ -346,7 +376,7 @@
     if (document.fonts && document.fonts.load) {
       try {
         await Promise.race([
-          document.fonts.load(`64px "${cleanName}"`, sampleChar || "A"),
+          document.fonts.load(`64px "${cleanName}"`, sampleText || "A"),
           new Promise((resolve) => setTimeout(resolve, 2600))
         ]);
       } catch {}
@@ -407,7 +437,7 @@
     }
   }
 
-  // --- 캔버스 렌더링 (화면용 & 투명 PNG 다운로드 공용) ---
+  // --- 캔버스 렌더링 (가로·세로 모두 자동 맞춤) ---
   function drawGlyphCanvas(canvas, cp, fontName, { transparent = false, guides = true } = {}) {
     const ctx = canvas.getContext("2d");
     const w = canvas.width;
@@ -470,14 +500,105 @@
     ctx.textBaseline = "middle";
 
     let fontSize = 210;
-    ctx.font = `${fontSize}px "${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    const fontStack = `"${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    ctx.font = `${fontSize}px ${fontStack}`;
+
     const metrics = ctx.measureText(ch);
-    if (metrics.width > w * 0.78) {
-      fontSize = Math.max(72, Math.floor(fontSize * ((w * 0.78) / metrics.width)));
-      ctx.font = `${fontSize}px "${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    const inkW = Math.max(
+      metrics.width || 0,
+      (metrics.actualBoundingBoxLeft || 0) + (metrics.actualBoundingBoxRight || 0)
+    );
+    const inkH = (metrics.actualBoundingBoxAscent || 0) + (metrics.actualBoundingBoxDescent || 0);
+    const maxW = w * 0.80;
+    const maxH = h * 0.78;
+    const ratio = Math.min(
+      inkW > maxW ? maxW / inkW : 1,
+      inkH > maxH ? maxH / inkH : 1,
+      1
+    );
+
+    let drawY = h / 2 + 8;
+    if (ratio < 1) {
+      fontSize = Math.max(36, Math.floor(fontSize * ratio));
+      ctx.font = `${fontSize}px ${fontStack}`;
+      const m2 = ctx.measureText(ch);
+      if (m2.actualBoundingBoxAscent !== undefined && m2.actualBoundingBoxDescent !== undefined) {
+        drawY = h / 2 + (m2.actualBoundingBoxAscent - m2.actualBoundingBoxDescent) / 2;
+      }
     }
-    ctx.fillText(ch, w / 2, h / 2 + 8);
+
+    ctx.fillText(ch, w / 2, drawY);
     ctx.restore();
+  }
+
+  // --- 블록 갤러리 초대형 글자 자동 축소 (Auto-Fit) ---
+  function fitBlockTileGlyphs(grid, fontName) {
+    const tiles = grid.querySelectorAll(".block-tile");
+    if (!tiles.length) return;
+
+    const sampleEl = grid.querySelector(".tile-glyph[data-control='0']") || tiles[0].querySelector(".tile-glyph");
+    if (!sampleEl) return;
+
+    const baseFontSize = parseFloat(window.getComputedStyle(sampleEl).fontSize) || 26;
+    const measureCanvas = document.createElement("canvas");
+    const mctx = measureCanvas.getContext("2d");
+    const fontStack = `"${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    mctx.font = `${baseFontSize}px ${fontStack}`;
+
+    tiles.forEach((tile) => {
+      const glyphEl = tile.querySelector(".tile-glyph");
+      if (!glyphEl) return;
+      glyphEl.style.transform = "";
+
+      const ch = glyphEl.textContent || "";
+      if (!ch) return;
+
+      const tileW = tile.clientWidth || 64;
+      const tileH = tile.clientHeight || 74;
+      const codeEl = tile.querySelector(".tile-code");
+      const codeH = codeEl ? codeEl.offsetHeight : 16;
+
+      const maxW = Math.max(24, tileW - 10);
+      const maxH = Math.max(22, tileH - codeH - 14);
+
+      if (glyphEl.dataset.control === "1") {
+        const w = glyphEl.scrollWidth || 0;
+        if (w > maxW) {
+          glyphEl.style.transform = `scale(${Math.max(0.45, maxW / w).toFixed(3)})`;
+        }
+        return;
+      }
+
+      const m = mctx.measureText(ch);
+      const inkW = (m.actualBoundingBoxLeft !== undefined && m.actualBoundingBoxRight !== undefined)
+        ? (m.actualBoundingBoxLeft + m.actualBoundingBoxRight)
+        : (m.width || 0);
+      const inkH = (m.actualBoundingBoxAscent !== undefined && m.actualBoundingBoxDescent !== undefined)
+        ? (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent)
+        : baseFontSize;
+
+      const measuredW = Math.max(glyphEl.scrollWidth || 0, m.width || 0, inkW);
+      const measuredH = Math.max(inkH, baseFontSize * 0.85);
+
+      const scaleX = measuredW > maxW ? maxW / measuredW : 1;
+      const scaleY = measuredH > maxH ? maxH / measuredH : 1;
+      const scale = Math.min(scaleX, scaleY, 1);
+
+      if (scale < 0.96) {
+        const clamped = Math.max(0.22, scale);
+        // 아래로 길게 처지는 글자(예: 12031, 12425~1242B)는 위쪽으로 미세 보정
+        let shiftY = 0;
+        if (m.actualBoundingBoxAscent !== undefined && m.actualBoundingBoxDescent !== undefined) {
+          const descentExcess = m.actualBoundingBoxDescent - baseFontSize * 0.25;
+          if (descentExcess > 2) {
+            shiftY = -Math.min(6, descentExcess * clamped * 0.45);
+          }
+        }
+        glyphEl.style.transform = shiftY
+          ? `translateY(${shiftY.toFixed(1)}px) scale(${clamped.toFixed(3)})`
+          : `scale(${clamped.toFixed(3)})`;
+      }
+    });
   }
 
   // --- 세계지도 (Leaflet + OpenStreetMap) 초기화 및 업데이트 ---
@@ -858,7 +979,6 @@
     const selector = $("block-selector");
     if (!toolbar || !selector || $("block-mode-switch")) return;
 
-    // 1. 모드 전환 스위치
     const switcher = document.createElement("div");
     switcher.id = "block-mode-switch";
     switcher.className = "block-mode-switch";
@@ -871,7 +991,6 @@
     });
     toolbar.insertBefore(switcher, selector);
 
-    // 2. 평면표 컨테이너
     const planeWrap = document.createElement("div");
     planeWrap.id = "plane-table-wrap";
 
@@ -935,31 +1054,26 @@
     for (let r = 0; r < 8; r++) {
       const tr = document.createElement("tr");
 
-      // Plane 0: 0XXX~7XXX, 8XXX~FXXX
       const p0L = r.toString(16).toUpperCase();
       const p0R = (r + 8).toString(16).toUpperCase();
       tr.appendChild(createCell(makeRangeObj(`${p0L}XXX`, `${p0L}XXX`, r * 0x1000, r * 0x1000 + 0xFFF)));
       tr.appendChild(createCell(makeRangeObj(`${p0R}XXX`, `${p0R}XXX`, (r + 8) * 0x1000, (r + 8) * 0x1000 + 0xFFF)));
 
-      // Plane 1: 10XXX~17XXX, 18XXX~1FXXX (15XXX 미할당 표시)
       const p1L = `1${p0L}XXX`;
       const p1R = `1${p0R}XXX`;
       tr.appendChild(createCell(makeRangeObj(p1L, p1L, 0x10000 + r * 0x1000, 0x10000 + r * 0x1000 + 0xFFF, r === 5)));
       tr.appendChild(createCell(makeRangeObj(p1R, p1R, 0x18000 + r * 0x1000, 0x18000 + r * 0x1000 + 0xFFF, false)));
 
-      // Plane 2: 20XXX~27XXX, 28XXX~2FXXX
       const p2L = `2${p0L}XXX`;
       const p2R = `2${p0R}XXX`;
       tr.appendChild(createCell(makeRangeObj(p2L, p2L, 0x20000 + r * 0x1000, 0x20000 + r * 0x1000 + 0xFFF, false)));
       tr.appendChild(createCell(makeRangeObj(p2R, p2R, 0x28000 + r * 0x1000, 0x28000 + r * 0x1000 + 0xFFF, false)));
 
-      // Plane 3: 30XXX~37XXX, 38XXX~3FXXX (34XXX~3FXXX 미할당 표시)
       const p3L = `3${p0L}XXX`;
       const p3R = `3${p0R}XXX`;
       tr.appendChild(createCell(makeRangeObj(p3L, p3L, 0x30000 + r * 0x1000, 0x30000 + r * 0x1000 + 0xFFF, r >= 4)));
       tr.appendChild(createCell(makeRangeObj(p3R, p3R, 0x38000 + r * 0x1000, 0x38000 + r * 0x1000 + 0xFFF, true)));
 
-      // Planes 4–13 (병합)
       if (r === 0) {
         const empty413 = document.createElement("td");
         empty413.rowSpan = 8;
@@ -968,7 +1082,6 @@
         tr.appendChild(empty413);
       }
 
-      // Plane 14: E0XXX + 나머지 빈 칸
       if (r === 0) {
         tr.appendChild(createCell(p14Range));
       } else if (r === 1) {
@@ -978,7 +1091,6 @@
         tr.appendChild(empty14);
       }
 
-      // Planes 15–16: PUA-A (4행), PUA-B (4행)
       if (r === 0) {
         tr.appendChild(createCell(p15Range, "<strong>15: PUA-A</strong><small>F0000–FFFFF</small>", "plane-pua", 4));
       } else if (r === 4) {
@@ -991,7 +1103,6 @@
     scrollBox.appendChild(table);
     planeWrap.appendChild(scrollBox);
 
-    // 3. 선택한 구역의 하위 문자군 패널
     const subPanel = document.createElement("div");
     subPanel.id = "plane-subblocks";
     subPanel.className = "plane-subblocks hidden";
@@ -1060,7 +1171,6 @@
       list.appendChild(chip);
     });
 
-    // 어떤 구역이든 4,096칸 원시 코드를 바로 훑어볼 수 있는 버튼
     const rawChip = document.createElement("button");
     rawChip.type = "button";
     rawChip.className = `subblock-chip${rawRange && rawRange.id === rangeObj.id ? " active" : ""}`;
@@ -1128,7 +1238,6 @@
     const rangeStart = isRaw ? rawRange.start : block.start;
     const rangeEnd = isRaw ? rawRange.end : block.end;
 
-    // 평면표 모드일 때 현재 보고 있는 구역을 표에 자동 동기화
     if (blockViewMode === "plane") {
       const anchorCP = isRaw
         ? rawRange.start
@@ -1147,10 +1256,6 @@
       ? (rangeStart >= 0x20000 && rangeStart <= 0x3FFFF ? "Noto Sans KR" : "Noto Sans")
       : (block.font || "Noto Sans");
 
-    $("block-font-badge").textContent = `⏳ ${fontName} 로딩...`;
-    await loadNotoFont(fontName, safeChar(rangeStart));
-    $("block-font-badge").textContent = `✅ ${fontName}`;
-
     const meaningCPs = [];
     for (const key of Object.keys(MEANINGS)) {
       const cp = parseInt(key, 16);
@@ -1158,8 +1263,28 @@
     }
     meaningCPs.sort((a, b) => a - b);
 
-    const metaEl = $("block-gallery-meta");
     const totalCount = rangeEnd - rangeStart + 1;
+    let cpList = [];
+    let totalPages = 1;
+    if (!isRaw && filterMeaningOnly && meaningCPs.length) {
+      totalPages = Math.max(1, Math.ceil(meaningCPs.length / PAGE_SIZE));
+      currentBlockPage = Math.min(currentBlockPage, totalPages - 1);
+      cpList = meaningCPs.slice(currentBlockPage * PAGE_SIZE, (currentBlockPage + 1) * PAGE_SIZE);
+    } else {
+      totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+      currentBlockPage = Math.min(currentBlockPage, totalPages - 1);
+      const startCP = rangeStart + currentBlockPage * PAGE_SIZE;
+      const endCP = Math.min(rangeEnd, startCP + PAGE_SIZE - 1);
+      for (let cp = startCP; cp <= endCP; cp++) cpList.push(cp);
+    }
+
+    // 현재 페이지 64자에 필요한 Google Fonts 서브셋 조각을 한 번에 로딩
+    const pageSample = cpList.filter((cp) => !isControlOrInvisible(cp)).map(safeChar).join("") || safeChar(rangeStart);
+    $("block-font-badge").textContent = `⏳ ${fontName} 로딩...`;
+    await loadNotoFont(fontName, pageSample);
+    $("block-font-badge").textContent = `✅ ${fontName}`;
+
+    const metaEl = $("block-gallery-meta");
     if (isRaw) {
       metaEl.innerHTML = `
         <div><strong>원시 코드 탐색: ${escapeHTML(rawRange.label)}</strong> · ${formatCode(rangeStart)} ~ ${formatCode(rangeEnd)}</div>
@@ -1183,20 +1308,6 @@
       }
     }
 
-    let cpList = [];
-    let totalPages = 1;
-    if (!isRaw && filterMeaningOnly && meaningCPs.length) {
-      totalPages = Math.max(1, Math.ceil(meaningCPs.length / PAGE_SIZE));
-      currentBlockPage = Math.min(currentBlockPage, totalPages - 1);
-      cpList = meaningCPs.slice(currentBlockPage * PAGE_SIZE, (currentBlockPage + 1) * PAGE_SIZE);
-    } else {
-      totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
-      currentBlockPage = Math.min(currentBlockPage, totalPages - 1);
-      const startCP = rangeStart + currentBlockPage * PAGE_SIZE;
-      const endCP = Math.min(rangeEnd, startCP + PAGE_SIZE - 1);
-      for (let cp = startCP; cp <= endCP; cp++) cpList.push(cp);
-    }
-
     const grid = $("block-grid");
     grid.innerHTML = "";
     grid.style.fontFamily = `"${fontName}", "Noto Sans", sans-serif`;
@@ -1208,12 +1319,13 @@
       tile.className = `block-tile${cp === currentCP ? " current" : ""}`;
 
       const hasMeaning = Boolean(MEANINGS[hex]);
-      const display = isControlOrInvisible(cp) ? getInvisibleTag(cp) : safeChar(cp);
-      const glyphStyle = isControlOrInvisible(cp) ? 'style="font-size:0.85rem; color:var(--danger); font-family:monospace;"' : "";
+      const isCtrl = isControlOrInvisible(cp);
+      const display = isCtrl ? getInvisibleTag(cp) : safeChar(cp);
+      const glyphStyle = isCtrl ? 'style="font-size:0.85rem; color:var(--danger); font-family:monospace;"' : "";
 
       tile.innerHTML = `
         ${hasMeaning ? '<span class="meaning-dot" title="상세 뜻 있음">★</span>' : ""}
-        <span class="tile-glyph" ${glyphStyle}>${escapeHTML(display)}</span>
+        <span class="tile-glyph" data-control="${isCtrl ? "1" : "0"}" ${glyphStyle}>${escapeHTML(display)}</span>
         <span class="tile-code">${hex}</span>
       `;
       tile.addEventListener("click", () => {
@@ -1223,6 +1335,14 @@
         inspectCodePoint(cp);
       });
       grid.appendChild(tile);
+    }
+
+    // 레이아웃 완료 직후 초대형 글자만 타일 안에 맞춰 자동 축소
+    requestAnimationFrame(() => fitBlockTileGlyphs(grid, fontName));
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (currentTab === "block") fitBlockTileGlyphs(grid, fontName);
+      });
     }
 
     const renderPager = (container) => {
@@ -1462,6 +1582,19 @@
       saveStorage("unicode_pro_recent", recentList);
       renderSavedTab();
       showToast("최근 기록을 비웠습니다.");
+    });
+
+    // 화면 회전/폭 변경 시 블록 타일 크기 자동 재계산
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      if (currentTab !== "block") return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        const grid = $("block-grid");
+        const block = rawRange ? null : BLOCKS[currentBlockIdx];
+        const fontName = block?.font || "Noto Sans";
+        if (grid) fitBlockTileGlyphs(grid, fontName);
+      }, 150);
     });
 
     window.addEventListener("hashchange", () => {
