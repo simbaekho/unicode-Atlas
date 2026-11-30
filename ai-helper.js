@@ -11,6 +11,8 @@
     { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite (호환용)" }
   ];
 
+  const DEFAULT_QUESTION = "이 문자 뜻 좀 알려줘!";
+
   let lastHex = "";
   let isLoading = false;
 
@@ -299,7 +301,7 @@
       const apiMsg = data?.error?.message || `HTTP ${res.status}`;
       if (res.status === 404) {
         lastError = new Error(`모델(${model})을 찾을 수 없습니다: ${apiMsg}`);
-        continue; // 다음 호환 모델로 자동 재시도
+        continue;
       }
       if (res.status === 400 || res.status === 401 || res.status === 403) {
         throw new Error(`API 키를 확인해 주세요 (${res.status}): ${apiMsg}`);
@@ -336,13 +338,13 @@
       </div>
 
       <div class="ai-ask-row">
-        <input id="ai-custom-question" class="ai-ask-input" type="text" placeholder="추가 질문 입력 (예: 비슷한 모양의 다른 문자는?)" />
+        <input id="ai-custom-question" class="ai-ask-input" type="text" placeholder="질문 입력 (비우고 누르면 '이 문자 뜻 좀 알려줘!')" />
         <button id="btn-ai-ask" class="btn btn-sm" type="button">질문</button>
       </div>
 
       <div id="ai-settings-box" class="ai-settings hidden">
         <label for="ai-key-input">Google AI Studio 무료 API 키 (이 기기 브라우저에만 저장됨)</label>
-        <input id="ai-key-input" type="password" placeholder="AIza... 로 시작하는 키 붙여넣기" autocomplete="off" />
+        <input id="ai-key-input" type="password" placeholder="AQ... 또는 AIza... 키 붙여넣기" autocomplete="off" />
 
         <label for="ai-model-select">사용할 Gemini 모델</label>
         <select id="ai-model-select">
@@ -406,14 +408,12 @@
     const apiKey = getApiKey();
 
     if (!apiKey) {
-      // 키가 없으면 설정 창을 열어 안내 + 바로 복사 이동도 가능하게 유도
       const settingsBox = document.getElementById("ai-settings-box");
       if (settingsBox) settingsBox.classList.remove("hidden");
       showToast("무료 API 키를 넣으면 앱 안에서 바로 해독돼요! (또는 '질문 복사' 버튼 이용)");
       return;
     }
 
-    // 기본 해독이고 캐시가 있으면 즉시 표시
     if (!customQuestion && !forceRefresh) {
       const cache = loadCache();
       const cached = cache[ctx.hex];
@@ -450,7 +450,7 @@
 
       showResult({
         html: renderSimpleMarkdown(text),
-        metaLeft: customQuestion ? `💬 추가 질문 답변 · ${model}` : `✨ Gemini 즉석 해독 · ${model}`,
+        metaLeft: customQuestion ? `💬 질문 답변 · ${model}` : `✨ Gemini 즉석 해독 · ${model}`,
         showRetry: !customQuestion
       });
     } catch (err) {
@@ -506,11 +506,7 @@
     });
 
     const handleCustomAsk = () => {
-      const q = (document.getElementById("ai-custom-question")?.value || "").trim();
-      if (!q) {
-        showToast("추가로 물어볼 내용을 입력해 주세요!");
-        return;
-      }
+      const q = (document.getElementById("ai-custom-question")?.value || "").trim() || DEFAULT_QUESTION;
       if (getApiKey()) runInAppDecode({ customQuestion: q });
       else runCopyAndOpenGemini(q);
     };
