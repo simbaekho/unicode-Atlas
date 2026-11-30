@@ -1,4 +1,4 @@
-// app.js — Unicode Atlas 핵심 엔진
+// app.js — Unicode Atlas 핵심 엔진 (목록형 + 유니코드 평면표 듀얼 뷰어 탑재)
 (() => {
   const { BLOCKS, EXTRA_PDF_BLOCKS, PRESETS, RANDOM_POOLS } = window.UNICODE_DATA;
   const MEANINGS = window.CHAR_MEANINGS || {};
@@ -13,6 +13,12 @@
   let currentBlockPage = 0;
   let filterMeaningOnly = false;
   let activeFontName = "Noto Sans";
+
+  // 블록 탐색 모드 ('list' | 'plane') 및 평면표 상태
+  let blockViewMode = loadStorage("unicode_atlas_block_mode", "plane");
+  let selectedPlaneRange = null;
+  let rawRange = null; // 미등록/원시 구역 직접 탐색 시 사용
+  const PLANE_RANGES = [];
 
   const loadedFonts = new Set(["Noto Sans KR"]);
   let bookmarks = loadStorage("unicode_pro_bookmarks", []);
@@ -82,6 +88,7 @@
     if (cp in INVISIBLE_LABELS && cp !== 0x0020 && cp !== 0x3000) return true;
     if ((cp >= 0x2000 && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202F) || (cp >= 0x2060 && cp <= 0x206F)) return true;
     if (cp >= 0xFE00 && cp <= 0xFE0F) return true;
+    if (cp >= 0xE0000 && cp <= 0xE01EF) return true;
     return false;
   }
 
@@ -90,6 +97,8 @@
     if (cp <= 0x001F) return `C0·${formatHex(cp).slice(-2)}`;
     if (cp >= 0x0080 && cp <= 0x009F) return `C1·${formatHex(cp).slice(-2)}`;
     if (cp >= 0xFE00 && cp <= 0xFE0F) return `VS${cp - 0xFE00 + 1}`;
+    if (cp >= 0xE0000 && cp <= 0xE007F) return `TAG`;
+    if (cp >= 0xE0100 && cp <= 0xE01EF) return `IVS`;
     return "FMT";
   }
 
@@ -115,6 +124,176 @@
       document.body.removeChild(ta);
       showToast(label);
     }
+  }
+
+  // --- 평면표 전용 스타일 동적 주입 (style.css 수정 불필요) ---
+  function injectPlaneTableStyles() {
+    if (document.getElementById("plane-table-styles")) return;
+    const style = document.createElement("style");
+    style.id = "plane-table-styles";
+    style.textContent = `
+      .block-mode-switch {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        padding: 4px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: 11px;
+      }
+      .mode-btn {
+        padding: 8px 10px;
+        border: none;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 0.82rem;
+        font-weight: 700;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+      .mode-btn.active {
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        color: #ffffff;
+      }
+      .plane-scroll-hint {
+        font-size: 0.72rem;
+        color: var(--text-muted);
+        text-align: center;
+        margin-bottom: 6px;
+      }
+      .plane-scroll {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+      }
+      .plane-table {
+        width: 100%;
+        min-width: 660px;
+        border-collapse: collapse;
+        text-align: center;
+        font-size: 0.73rem;
+        line-height: 1.35;
+      }
+      .plane-table th, .plane-table td {
+        border: 1px solid var(--border);
+        padding: 5px 4px;
+      }
+      .plane-title-row th {
+        background: linear-gradient(135deg, #4338ca, #2563eb);
+        color: #ffffff;
+        font-size: 0.82rem;
+        font-weight: 800;
+        padding: 8px 6px;
+      }
+      .plane-group-row th {
+        background: rgba(67, 56, 202, 0.32);
+        color: var(--text);
+        font-weight: 700;
+      }
+      .plane-head-row th {
+        background: rgba(59, 130, 246, 0.18);
+        color: var(--text);
+        font-weight: 700;
+      }
+      .plane-head-row small {
+        display: block;
+        font-size: 0.65rem;
+        color: var(--text-muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .plane-sub-row th {
+        background: var(--surface);
+        color: var(--text-muted);
+        font-size: 0.67rem;
+        font-weight: 600;
+        padding: 6px 4px;
+      }
+      .plane-cell {
+        cursor: pointer;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 700;
+        color: var(--warning);
+        background: var(--surface);
+        transition: background 0.12s ease, transform 0.08s ease;
+        user-select: none;
+      }
+      .plane-cell:hover {
+        background: rgba(96, 165, 250, 0.18);
+      }
+      .plane-cell.unassigned {
+        color: var(--danger);
+        opacity: 0.62;
+        text-decoration: line-through;
+      }
+      .plane-cell.plane-pua {
+        color: var(--accent);
+        font-family: inherit;
+        font-size: 0.72rem;
+        line-height: 1.45;
+      }
+      .plane-cell.plane-pua small {
+        display: block;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.65rem;
+        color: var(--text-muted);
+        margin-top: 2px;
+      }
+      .plane-cell.active-cell {
+        background: rgba(96, 165, 250, 0.28) !important;
+        color: var(--text) !important;
+        outline: 2px solid var(--accent);
+        outline-offset: -2px;
+        opacity: 1 !important;
+      }
+      .plane-empty {
+        background: var(--surface-2);
+        color: var(--text-muted);
+        font-size: 0.72rem;
+      }
+      .plane-subblocks {
+        margin-top: 10px;
+        padding: 11px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+      }
+      .plane-subblocks-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 0.8rem;
+        font-weight: 700;
+        margin-bottom: 8px;
+      }
+      .plane-subblocks-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .subblock-chip {
+        padding: 6px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font-size: 0.76rem;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: left;
+      }
+      .subblock-chip:hover { border-color: var(--accent); }
+      .subblock-chip.active {
+        border-color: var(--accent);
+        background: rgba(96, 165, 250, 0.18);
+        color: var(--accent);
+      }
+    `;
+    document.head.appendChild(style);
   }
 
   // --- 블록 및 PDF 조회 ---
@@ -143,7 +322,6 @@
         };
       }
     }
-    // 매핑되지 않은 영역은 256단위 페이지 추정 폴백
     const base = (cp & ~0xFF).toString(16).toUpperCase().padStart(4, "0");
     return {
       pdfCode: `U${base}`,
@@ -208,9 +386,8 @@
       };
 
       const target = renderAlpha(ch);
-      if (target.nonZero === 0) return true; // 아예 그려진 픽셀 없음
+      if (target.nonZero === 0) return true;
 
-      // 미할당 코드포인트(U+10FFFD, U+0378)의 토푸 모양과 픽셀 비교
       const ref1 = renderAlpha(String.fromCodePoint(0x10FFFD));
       const ref2 = renderAlpha(String.fromCodePoint(0x0378));
 
@@ -244,7 +421,6 @@
       ctx.fillRect(0, 0, w, h);
     }
 
-    // UnicodePad 스타일 기준선 가이드
     if (guides && !transparent) {
       ctx.save();
       ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(15, 23, 42, 0.08)";
@@ -254,7 +430,6 @@
         ctx.beginPath(); ctx.moveTo(pos, 0); ctx.lineTo(pos, h); ctx.stroke();
         ctx.beginPath(); ctx.moveTo(0, pos); ctx.lineTo(w, pos); ctx.stroke();
       }
-      // 빨간 중심선 & 베이스라인
       ctx.strokeStyle = "rgba(248, 113, 113, 0.45)";
       ctx.setLineDash([6, 6]);
       ctx.beginPath(); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.stroke();
@@ -266,7 +441,6 @@
 
     const fgColor = transparent ? "#111827" : (isDark ? "#f8fafc" : "#0f172a");
 
-    // 보이지 않는 투명·제어 문자 시각화
     if (isControlOrInvisible(cp)) {
       const tag = getInvisibleTag(cp);
       ctx.save();
@@ -289,14 +463,12 @@
       return;
     }
 
-    // 일반·희귀·상형문자 렌더링
     const ch = safeChar(cp);
     ctx.save();
     ctx.fillStyle = fgColor;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
 
-    // 글자가 크거나 넓을 때 넘치지 않도록 자동 축소
     let fontSize = 210;
     ctx.font = `${fontSize}px "${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
     const metrics = ctx.measureText(ch);
@@ -454,7 +626,6 @@
       history.replaceState(null, "", `#${codeStr}`);
     }
 
-    // 1. 상단 코드 및 이름 표시
     $("char-code-display").textContent = codeStr;
     if (meaningEntry) {
       $("char-name-display").textContent = meaningEntry.ko;
@@ -470,7 +641,6 @@
       $("char-en-name").textContent = block ? `${block.name} (${codeStr})` : codeStr;
     }
 
-    // 2. Noto 웹폰트 동적 로딩 & 캔버스 렌더링
     const targetFont = block && block.font ? block.font : "Noto Sans";
     activeFontName = targetFont;
     $("font-status-badge").textContent = `⏳ ${targetFont} 로딩...`;
@@ -479,7 +649,6 @@
     await loadNotoFont(targetFont, ch);
     drawGlyphCanvas($("glyph-canvas"), cp, targetFont, { transparent: false, guides: showGuides });
 
-    // 3. 토푸(깨짐) 감지
     const isTofu = detectTofu(cp, targetFont);
     const tofuBox = $("tofu-warning");
     if (isTofu) {
@@ -495,7 +664,6 @@
       tofuBox.classList.add("hidden");
     }
 
-    // 4. 상형·표의문자 뜻 & 외부 사전 링크
     if (meaningEntry) {
       $("meaning-reading-badge").textContent = meaningEntry.reading || "사전 등재";
       $("meaning-reading-badge").className = "badge badge-living";
@@ -508,8 +676,8 @@
       $("meaning-reading-badge").textContent = "자동 안내";
       $("meaning-reading-badge").className = "badge";
       $("meaning-text").textContent = block
-        ? `이 글자는 '${block.koName}' 영역에 속합니다. 개별 상세 뜻이 사전에 아직 등록되지 않은 문자이므로, 아래 외부 사전이나 공식 PDF 차트에서 정확한 명칭과 뜻을 바로 확인하실 수 있습니다.`
-        : `내장 사전에 개별 뜻이 등록되지 않은 유니코드(${codeStr})입니다. 아래 외부 사전 버튼으로 정밀 정보를 조회해 보세요.`;
+        ? `이 글자는 '${block.koName}' 영역에 속합니다. 개별 상세 뜻이 사전에 아직 등록되지 않은 문자이므로, 아래 AI 해독이나 외부 사전·공식 PDF 차트에서 정확한 명칭과 뜻을 확인해 보세요.`
+        : `내장 사전에 개별 뜻이 등록되지 않은 유니코드(${codeStr})입니다. 아래 AI 해독이나 외부 사전 버튼으로 정밀 정보를 조회해 보세요.`;
     }
 
     const extLinks = $("external-links");
@@ -522,7 +690,6 @@
       ${!isControlOrInvisible(cp) ? `<a class="btn btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">📚 위키낱말사전</a>` : ""}
     `;
 
-    // 5. 문자군 역사·지역 설명 & 세계지도 업데이트
     if (block) {
       $("script-title").textContent = `🗺️ ${block.koName}`;
       $("script-era").textContent = block.era;
@@ -546,20 +713,20 @@
 
       $("btn-jump-block-tab").classList.remove("hidden");
       $("btn-jump-block-tab").textContent = `🧩 '${block.koName}' 전체를 깨짐 없이 모아보기 →`;
+      rawRange = null;
       currentBlockIdx = index;
       currentBlockPage = Math.floor((cp - block.start) / PAGE_SIZE);
     } else {
       $("script-title").textContent = "🗺️ 기타 유니코드 영역";
       $("script-era").textContent = "유니코드 표준 수록";
       $("script-region").textContent = "전 세계 / 미분류 블록";
-      $("script-desc").textContent = "백과사전에 개별 지역 정보가 등록되지 않은 확장 유니코드 영역입니다. 공식 PDF 차트에서 블록 전체 구조를 확인할 수 있습니다.";
+      $("script-desc").textContent = "백과사전에 개별 지역 정보가 등록되지 않은 확장 유니코드 영역입니다. 공식 PDF 차트나 평면표에서 주변 문자를 탐색해 보세요.";
       $("script-status-badge").textContent = "유니코드";
       $("script-status-badge").className = "badge";
       $("btn-jump-block-tab").classList.add("hidden");
     }
     updateMapLocation(block);
 
-    // 6. 공식 PDF 차트 연결
     const pdfInfo = findPdfInfo(cp, block);
     $("pdf-block-label").textContent = `${pdfInfo.pdfCode}.pdf`;
     $("btn-open-pdf").href = pdfInfo.url;
@@ -569,7 +736,6 @@
       $("pdf-iframe").src = "";
     }
 
-    // 7. 개발자 코드 & 북마크 버튼 & 최근 기록
     renderDevCodes(cp);
     updateBookmarkButton();
     if (pushHistory) addToRecent(cp);
@@ -581,7 +747,6 @@
     if (!text) return;
 
     const trimmed = text.trim();
-    // 코드포인트 형식 감지: U+2B93, 0x1CC4, \u00AD, &#x132F9;
     const codeMatch = trimmed.match(/^(?:U\+|0x|\\u\{?|&#x)([0-9A-Fa-f]{1,6})\}?;?$/i);
     if (codeMatch) {
       $("string-strip-card").classList.add("hidden");
@@ -590,7 +755,6 @@
       return;
     }
 
-    // 문자열 분해 (서로게이트 페어 안전 분리)
     const chars = Array.from(text);
     if (chars.length === 1) {
       $("string-strip-card").classList.add("hidden");
@@ -626,7 +790,7 @@
     });
   }
 
-  // --- 랜덤 유니코드 뽑기 (슬롯 연출 포함) ---
+  // --- 랜덤 유니코드 뽑기 ---
   function pickRandomCodePoint(category) {
     const poolKeys = Object.keys(RANDOM_POOLS);
     const chosenCat = category === "all"
@@ -665,6 +829,274 @@
     }, 50);
   }
 
+  // =========================================================
+  // 유니코드 평면표 (목록형 + 표 형식 듀얼 탐색 UI)
+  // =========================================================
+  function makeRangeObj(id, label, start, end, unassigned = false) {
+    const obj = { id, label, start, end, unassigned };
+    PLANE_RANGES.push(obj);
+    return obj;
+  }
+
+  function findPlaneRangeForCP(cp) {
+    return PLANE_RANGES.find((r) => cp >= r.start && cp <= r.end) || null;
+  }
+
+  function getOverlappingBlocks(rangeObj) {
+    const matches = [];
+    BLOCKS.forEach((b, idx) => {
+      if (b.start <= rangeObj.end && b.end >= rangeObj.start) {
+        matches.push({ block: b, index: idx });
+      }
+    });
+    return matches;
+  }
+
+  function buildPlaneTableUI() {
+    injectPlaneTableStyles();
+    const toolbar = document.querySelector("#tab-block .block-toolbar");
+    const selector = $("block-selector");
+    if (!toolbar || !selector || $("block-mode-switch")) return;
+
+    // 1. 모드 전환 스위치
+    const switcher = document.createElement("div");
+    switcher.id = "block-mode-switch";
+    switcher.className = "block-mode-switch";
+    switcher.innerHTML = `
+      <button type="button" class="mode-btn" data-mode="list">📋 목록으로 선택</button>
+      <button type="button" class="mode-btn" data-mode="plane">🗺️ 평면 표로 선택</button>
+    `;
+    switcher.querySelectorAll(".mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setBlockViewMode(btn.dataset.mode));
+    });
+    toolbar.insertBefore(switcher, selector);
+
+    // 2. 평면표 컨테이너
+    const planeWrap = document.createElement("div");
+    planeWrap.id = "plane-table-wrap";
+
+    const hint = document.createElement("div");
+    hint.className = "plane-scroll-hint";
+    hint.textContent = "← 표를 좌우로 밀어 Plane 0 ~ 16 전체 구역을 눌러 탐색하세요 →";
+    planeWrap.appendChild(hint);
+
+    const scrollBox = document.createElement("div");
+    scrollBox.className = "plane-scroll";
+
+    const table = document.createElement("table");
+    table.className = "plane-table";
+    table.innerHTML = `
+      <thead>
+        <tr class="plane-title-row">
+          <th colspan="11">유니코드 문자 집합의 문자 평면 (눌러서 이동)</th>
+        </tr>
+        <tr class="plane-group-row">
+          <th colspan="2">기본</th>
+          <th colspan="9">보조</th>
+        </tr>
+        <tr class="plane-head-row">
+          <th colspan="2">Plane 0<small>0000~FFFF</small></th>
+          <th colspan="2">Plane 1<small>10000~1FFFF</small></th>
+          <th colspan="2">Plane 2<small>20000~2FFFF</small></th>
+          <th colspan="2">Plane 3<small>30000~3FFFF</small></th>
+          <th>Planes 4–13<small>40000~DFFFF</small></th>
+          <th>Plane 14<small>E0000~EFFFF</small></th>
+          <th>Planes 15–16<small>F0000~10FFFF</small></th>
+        </tr>
+        <tr class="plane-sub-row">
+          <th colspan="2">기본 다국어 평면<br/>BMP</th>
+          <th colspan="2">보조 다국어 평면<br/>SMP</th>
+          <th colspan="2">보조 표의문자 평면<br/>SIP</th>
+          <th colspan="2">3차 표의문자 평면<br/>TIP</th>
+          <th>(사용 안 함)</th>
+          <th>보조 특수 목적<br/>SSP</th>
+          <th>사용자 자유 영역<br/>PUA</th>
+        </tr>
+      </thead>
+      <tbody id="plane-table-body"></tbody>
+    `;
+
+    const tbody = table.querySelector("#plane-table-body");
+    const createCell = (rangeObj, customHTML = null, extraClass = "", rowSpan = 1) => {
+      const td = document.createElement("td");
+      td.className = `plane-cell${rangeObj.unassigned ? " unassigned" : ""}${extraClass ? ` ${extraClass}` : ""}`;
+      td.dataset.rangeId = rangeObj.id;
+      if (rowSpan > 1) td.rowSpan = rowSpan;
+      td.innerHTML = customHTML || escapeHTML(rangeObj.label);
+      td.title = `${rangeObj.label} (${formatCode(rangeObj.start)}~${formatCode(rangeObj.end)})`;
+      td.addEventListener("click", () => selectPlaneRange(rangeObj, { autoLoad: true }));
+      return td;
+    };
+
+    const p14Range = makeRangeObj("E0XXX", "E0XXX", 0xE0000, 0xE0FFF, false);
+    const p15Range = makeRangeObj("PUA-A", "15: PUA-A", 0xF0000, 0xFFFFF, false);
+    const p16Range = makeRangeObj("PUA-B", "16: PUA-B", 0x100000, 0x10FFFF, false);
+
+    for (let r = 0; r < 8; r++) {
+      const tr = document.createElement("tr");
+
+      // Plane 0: 0XXX~7XXX, 8XXX~FXXX
+      const p0L = r.toString(16).toUpperCase();
+      const p0R = (r + 8).toString(16).toUpperCase();
+      tr.appendChild(createCell(makeRangeObj(`${p0L}XXX`, `${p0L}XXX`, r * 0x1000, r * 0x1000 + 0xFFF)));
+      tr.appendChild(createCell(makeRangeObj(`${p0R}XXX`, `${p0R}XXX`, (r + 8) * 0x1000, (r + 8) * 0x1000 + 0xFFF)));
+
+      // Plane 1: 10XXX~17XXX, 18XXX~1FXXX (15XXX 미할당 표시)
+      const p1L = `1${p0L}XXX`;
+      const p1R = `1${p0R}XXX`;
+      tr.appendChild(createCell(makeRangeObj(p1L, p1L, 0x10000 + r * 0x1000, 0x10000 + r * 0x1000 + 0xFFF, r === 5)));
+      tr.appendChild(createCell(makeRangeObj(p1R, p1R, 0x18000 + r * 0x1000, 0x18000 + r * 0x1000 + 0xFFF, false)));
+
+      // Plane 2: 20XXX~27XXX, 28XXX~2FXXX
+      const p2L = `2${p0L}XXX`;
+      const p2R = `2${p0R}XXX`;
+      tr.appendChild(createCell(makeRangeObj(p2L, p2L, 0x20000 + r * 0x1000, 0x20000 + r * 0x1000 + 0xFFF, false)));
+      tr.appendChild(createCell(makeRangeObj(p2R, p2R, 0x28000 + r * 0x1000, 0x28000 + r * 0x1000 + 0xFFF, false)));
+
+      // Plane 3: 30XXX~37XXX, 38XXX~3FXXX (34XXX~3FXXX 미할당 표시)
+      const p3L = `3${p0L}XXX`;
+      const p3R = `3${p0R}XXX`;
+      tr.appendChild(createCell(makeRangeObj(p3L, p3L, 0x30000 + r * 0x1000, 0x30000 + r * 0x1000 + 0xFFF, r >= 4)));
+      tr.appendChild(createCell(makeRangeObj(p3R, p3R, 0x38000 + r * 0x1000, 0x38000 + r * 0x1000 + 0xFFF, true)));
+
+      // Planes 4–13 (병합)
+      if (r === 0) {
+        const empty413 = document.createElement("td");
+        empty413.rowSpan = 8;
+        empty413.className = "plane-empty";
+        empty413.textContent = "문자 없음";
+        tr.appendChild(empty413);
+      }
+
+      // Plane 14: E0XXX + 나머지 빈 칸
+      if (r === 0) {
+        tr.appendChild(createCell(p14Range));
+      } else if (r === 1) {
+        const empty14 = document.createElement("td");
+        empty14.rowSpan = 7;
+        empty14.className = "plane-empty";
+        tr.appendChild(empty14);
+      }
+
+      // Planes 15–16: PUA-A (4행), PUA-B (4행)
+      if (r === 0) {
+        tr.appendChild(createCell(p15Range, "<strong>15: PUA-A</strong><small>F0000–FFFFF</small>", "plane-pua", 4));
+      } else if (r === 4) {
+        tr.appendChild(createCell(p16Range, "<strong>16: PUA-B</strong><small>100000–10FFFF</small>", "plane-pua", 4));
+      }
+
+      tbody.appendChild(tr);
+    }
+
+    scrollBox.appendChild(table);
+    planeWrap.appendChild(scrollBox);
+
+    // 3. 선택한 구역의 하위 문자군 패널
+    const subPanel = document.createElement("div");
+    subPanel.id = "plane-subblocks";
+    subPanel.className = "plane-subblocks hidden";
+    planeWrap.appendChild(subPanel);
+
+    toolbar.insertBefore(planeWrap, $("block-gallery-meta"));
+    applyBlockViewModeUI();
+  }
+
+  function applyBlockViewModeUI() {
+    const isPlane = blockViewMode === "plane";
+    document.querySelectorAll("#block-mode-switch .mode-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === blockViewMode);
+    });
+    $("block-selector")?.classList.toggle("hidden", isPlane);
+    $("plane-table-wrap")?.classList.toggle("hidden", !isPlane);
+  }
+
+  function setBlockViewMode(mode) {
+    blockViewMode = mode === "list" ? "list" : "plane";
+    saveStorage("unicode_atlas_block_mode", blockViewMode);
+    if (blockViewMode === "list" && rawRange) {
+      rawRange = null;
+      currentBlockPage = 0;
+    }
+    applyBlockViewModeUI();
+    renderBlockGallery();
+  }
+
+  function highlightActivePlaneCell() {
+    const activeId = selectedPlaneRange ? selectedPlaneRange.id : "";
+    document.querySelectorAll("#plane-table-body .plane-cell").forEach((td) => {
+      td.classList.toggle("active-cell", td.dataset.rangeId === activeId);
+    });
+  }
+
+  function renderPlaneSubblocks(rangeObj, matches) {
+    const panel = $("plane-subblocks");
+    if (!panel || !rangeObj) return;
+    panel.classList.remove("hidden");
+
+    const rangeLabel = `${formatCode(rangeObj.start)}~${formatCode(rangeObj.end)}`;
+    panel.innerHTML = `
+      <div class="plane-subblocks-title">
+        <span>📍 구역 ${escapeHTML(rangeObj.label)} (${rangeLabel})</span>
+        <span style="font-weight:400; color:var(--text-muted); font-size:0.74rem;">${matches.length ? `등록 문자군 ${matches.length}개` : "원시 코드 탐색 모드"}</span>
+      </div>
+      <div class="plane-subblocks-list" id="plane-subblocks-list"></div>
+    `;
+
+    const list = $("plane-subblocks-list");
+    matches.forEach(({ block, index }) => {
+      const icon = block.status === "extinct" ? "🏺" : block.status === "living" ? "🟢" : block.status === "control" ? "👻" : "✨";
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `subblock-chip${!rawRange && currentBlockIdx === index ? " active" : ""}`;
+      chip.textContent = `${icon} ${block.koName}`;
+      chip.addEventListener("click", () => {
+        rawRange = null;
+        filterMeaningOnly = false;
+        currentBlockIdx = index;
+        const anchor = Math.max(block.start, rangeObj.start);
+        currentBlockPage = Math.floor((anchor - block.start) / PAGE_SIZE);
+        renderBlockGallery();
+      });
+      list.appendChild(chip);
+    });
+
+    // 어떤 구역이든 4,096칸 원시 코드를 바로 훑어볼 수 있는 버튼
+    const rawChip = document.createElement("button");
+    rawChip.type = "button";
+    rawChip.className = `subblock-chip${rawRange && rawRange.id === rangeObj.id ? " active" : ""}`;
+    rawChip.textContent = `🔢 ${rangeObj.label} 원시 코드 직접 보기`;
+    rawChip.addEventListener("click", () => {
+      rawRange = rangeObj;
+      filterMeaningOnly = false;
+      currentBlockPage = 0;
+      renderBlockGallery();
+    });
+    list.appendChild(rawChip);
+  }
+
+  function selectPlaneRange(rangeObj, { autoLoad = true } = {}) {
+    selectedPlaneRange = rangeObj;
+    const matches = getOverlappingBlocks(rangeObj);
+
+    if (autoLoad) {
+      filterMeaningOnly = false;
+      if (matches.length > 0) {
+        rawRange = null;
+        const first = matches[0];
+        currentBlockIdx = first.index;
+        const anchorCP = Math.max(first.block.start, rangeObj.start);
+        currentBlockPage = Math.floor((anchorCP - first.block.start) / PAGE_SIZE);
+      } else {
+        rawRange = rangeObj;
+        currentBlockPage = 0;
+      }
+    }
+
+    highlightActivePlaneCell();
+    renderPlaneSubblocks(rangeObj, matches);
+    if (autoLoad) renderBlockGallery();
+  }
+
   // --- 블록(문자군) 전체 깨짐 방지 뷰어 ---
   function initBlockSelector() {
     const sel = $("block-selector");
@@ -678,6 +1110,7 @@
     });
 
     sel.addEventListener("change", () => {
+      rawRange = null;
       currentBlockIdx = parseInt(sel.value, 10);
       currentBlockPage = 0;
       filterMeaningOnly = false;
@@ -686,59 +1119,84 @@
   }
 
   async function renderBlockGallery() {
-    const block = BLOCKS[currentBlockIdx];
-    if (!block) return;
+    applyBlockViewModeUI();
 
-    $("block-selector").value = String(currentBlockIdx);
-    const fontName = block.font || "Noto Sans";
+    const isRaw = Boolean(rawRange);
+    const block = isRaw ? null : BLOCKS[currentBlockIdx];
+    if (!isRaw && !block) return;
+
+    const rangeStart = isRaw ? rawRange.start : block.start;
+    const rangeEnd = isRaw ? rawRange.end : block.end;
+
+    // 평면표 모드일 때 현재 보고 있는 구역을 표에 자동 동기화
+    if (blockViewMode === "plane") {
+      const anchorCP = isRaw
+        ? rawRange.start
+        : Math.min(block.end, block.start + currentBlockPage * PAGE_SIZE);
+      const matchedPlane = isRaw ? rawRange : (findPlaneRangeForCP(anchorCP) || findPlaneRangeForCP(block.start));
+      if (matchedPlane) {
+        selectedPlaneRange = matchedPlane;
+        highlightActivePlaneCell();
+        renderPlaneSubblocks(matchedPlane, getOverlappingBlocks(matchedPlane));
+      }
+    }
+
+    if (!isRaw) $("block-selector").value = String(currentBlockIdx);
+
+    const fontName = isRaw
+      ? (rangeStart >= 0x20000 && rangeStart <= 0x3FFFF ? "Noto Sans KR" : "Noto Sans")
+      : (block.font || "Noto Sans");
+
     $("block-font-badge").textContent = `⏳ ${fontName} 로딩...`;
-
-    await loadNotoFont(fontName, safeChar(block.start));
+    await loadNotoFont(fontName, safeChar(rangeStart));
     $("block-font-badge").textContent = `✅ ${fontName}`;
 
-    // 해당 블록 내 사전 뜻 등록 개수 집계
     const meaningCPs = [];
     for (const key of Object.keys(MEANINGS)) {
       const cp = parseInt(key, 16);
-      if (cp >= block.start && cp <= block.end) meaningCPs.push(cp);
+      if (cp >= rangeStart && cp <= rangeEnd) meaningCPs.push(cp);
     }
     meaningCPs.sort((a, b) => a - b);
 
-    // 메타 정보 & ★ 뜻 있는 문자만 보기 필터 버튼
     const metaEl = $("block-gallery-meta");
-    const totalCount = block.end - block.start + 1;
-    metaEl.innerHTML = `
-      <div><strong>${escapeHTML(block.era)}</strong> · ${escapeHTML(block.region)}</div>
-      <div style="margin-top:6px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-        <span>총 ${totalCount.toLocaleString()}칸${meaningCPs.length ? ` (★ 뜻 등록 ${meaningCPs.length}자)` : ""}</span>
-        ${meaningCPs.length ? `<button id="btn-filter-meaning" class="btn btn-sm" type="button">${filterMeaningOnly ? "📋 전체 보기" : "★ 뜻 있는 문자만 보기"}</button>` : ""}
-      </div>
-    `;
-    const filterBtn = $("btn-filter-meaning");
-    if (filterBtn) {
-      filterBtn.addEventListener("click", () => {
-        filterMeaningOnly = !filterMeaningOnly;
-        currentBlockPage = 0;
-        renderBlockGallery();
-      });
+    const totalCount = rangeEnd - rangeStart + 1;
+    if (isRaw) {
+      metaEl.innerHTML = `
+        <div><strong>원시 코드 탐색: ${escapeHTML(rawRange.label)}</strong> · ${formatCode(rangeStart)} ~ ${formatCode(rangeEnd)}</div>
+        <div style="margin-top:4px;">총 ${totalCount.toLocaleString()}칸${rawRange.unassigned ? " (⚠️ 현재 유니코드 미할당 구역)" : ""}</div>
+      `;
+    } else {
+      metaEl.innerHTML = `
+        <div><strong>${escapeHTML(block.koName)}</strong> · ${escapeHTML(block.era)} (${escapeHTML(block.region)})</div>
+        <div style="margin-top:6px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <span>총 ${totalCount.toLocaleString()}칸${meaningCPs.length ? ` (★ 뜻 등록 ${meaningCPs.length}자)` : ""}</span>
+          ${meaningCPs.length ? `<button id="btn-filter-meaning" class="btn btn-sm" type="button">${filterMeaningOnly ? "📋 전체 보기" : "★ 뜻 있는 문자만 보기"}</button>` : ""}
+        </div>
+      `;
+      const filterBtn = $("btn-filter-meaning");
+      if (filterBtn) {
+        filterBtn.addEventListener("click", () => {
+          filterMeaningOnly = !filterMeaningOnly;
+          currentBlockPage = 0;
+          renderBlockGallery();
+        });
+      }
     }
 
-    // 표시할 코드포인트 슬라이스 계산
     let cpList = [];
     let totalPages = 1;
-    if (filterMeaningOnly && meaningCPs.length) {
+    if (!isRaw && filterMeaningOnly && meaningCPs.length) {
       totalPages = Math.max(1, Math.ceil(meaningCPs.length / PAGE_SIZE));
       currentBlockPage = Math.min(currentBlockPage, totalPages - 1);
       cpList = meaningCPs.slice(currentBlockPage * PAGE_SIZE, (currentBlockPage + 1) * PAGE_SIZE);
     } else {
       totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
       currentBlockPage = Math.min(currentBlockPage, totalPages - 1);
-      const startCP = block.start + currentBlockPage * PAGE_SIZE;
-      const endCP = Math.min(block.end, startCP + PAGE_SIZE - 1);
+      const startCP = rangeStart + currentBlockPage * PAGE_SIZE;
+      const endCP = Math.min(rangeEnd, startCP + PAGE_SIZE - 1);
       for (let cp = startCP; cp <= endCP; cp++) cpList.push(cp);
     }
 
-    // 타일 그리드 렌더링 (전용 Noto 폰트 일괄 적용!)
     const grid = $("block-grid");
     grid.innerHTML = "";
     grid.style.fontFamily = `"${fontName}", "Noto Sans", sans-serif`;
@@ -767,7 +1225,6 @@
       grid.appendChild(tile);
     }
 
-    // 페이지네이션 바 (상단·하단)
     const renderPager = (container) => {
       if (totalPages <= 1) {
         container.innerHTML = "";
@@ -782,7 +1239,7 @@
         btn.addEventListener("click", () => {
           currentBlockPage += parseInt(btn.dataset.dir, 10);
           renderBlockGallery();
-          $("tab-block").scrollIntoView({ behavior: "smooth", block: "start" });
+          $("block-pagination-top").scrollIntoView({ behavior: "smooth", block: "start" });
         });
       });
     };
@@ -904,12 +1361,10 @@
 
   // --- 초기화 ---
   function init() {
-    // 저장된 테마 적용
     const savedTheme = loadStorage("unicode_pro_theme", "dark");
     document.documentElement.setAttribute("data-theme", savedTheme);
     $("theme-toggle").textContent = savedTheme === "light" ? "🌙 다크" : "☀️ 라이트";
 
-    // 프리셋 버튼 생성
     const presetContainer = $("preset-list");
     PRESETS.forEach((p) => {
       const btn = document.createElement("button");
@@ -924,7 +1379,6 @@
       presetContainer.appendChild(btn);
     });
 
-    // 이벤트 연결
     $("theme-toggle").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
       applyTheme(next);
@@ -972,7 +1426,6 @@
 
     $("btn-bookmark").addEventListener("click", toggleBookmark);
 
-    // 이전/다음 탐색
     const step = (delta) => {
       const next = Math.max(0, Math.min(0x10FFFF, currentCP + delta));
       $("string-strip-card").classList.add("hidden");
@@ -985,6 +1438,7 @@
     $("btn-next-16").addEventListener("click", () => step(16));
 
     $("btn-jump-block-tab").addEventListener("click", () => {
+      rawRange = null;
       filterMeaningOnly = false;
       switchTab("block");
     });
@@ -1010,16 +1464,15 @@
       showToast("최근 기록을 비웠습니다.");
     });
 
-    // URL 해시(#U+XXXX) 감지
     window.addEventListener("hashchange", () => {
       const m = location.hash.match(/^#U\+([0-9A-Fa-f]{1,6})$/i);
       if (m) inspectCodePoint(parseInt(m[1], 16), { updateHash: false });
     });
 
     initBlockSelector();
+    buildPlaneTableUI();
     initMap();
 
-    // 초기 문자 로드 (해시가 있으면 해시 우선, 없으면 𓋹 앙크)
     const initialMatch = location.hash.match(/^#U\+([0-9A-Fa-f]{1,6})$/i);
     const startCP = initialMatch ? parseInt(initialMatch[1], 16) : 0x132F9;
     $("char-input").value = formatCode(startCP);
