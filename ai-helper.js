@@ -1,4 +1,4 @@
-// ai-helper.js — Unicode Atlas 공식 UCD(15만 자) 연동 + 하이브리드 Gemini AI 해독 플러그인
+// ai-helper.js — Unicode Atlas 공식 UCD(15만 자) 연동 + 하이브리드 Gemini AI 해독 플러그인 (헤더 설정 모달 적용)
 (() => {
   const KEY_STORAGE = "unicode_atlas_gemini_key";
   const MODEL_STORAGE = "unicode_atlas_gemini_model";
@@ -22,7 +22,6 @@
 
   const DEFAULT_QUESTION = "이 문자 뜻 좀 알려줘!";
 
-  // 유니코드 일반 범주(General Category) 한국어 사전
   const CAT_KO = {
     Lu: "대문자 (Lu)", Ll: "소문자 (Ll)", Lt: "타이틀 문자 (Lt)",
     Lm: "수식 문자 (Lm)", Lo: "기타 문자 · 표의/음절/상형 (Lo)",
@@ -61,6 +60,93 @@
     const style = document.createElement("style");
     style.id = "ai-helper-styles";
     style.textContent = `
+      /* 우측 상단 헤더 액션 그룹 (테마 버튼 + AI 설정 톱니바퀴) */
+      .ai-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .ai-gear-btn {
+        position: relative;
+        min-width: 36px;
+        padding-left: 9px !important;
+        padding-right: 9px !important;
+      }
+      .ai-gear-btn.has-key::after {
+        content: "";
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #34d399;
+        box-shadow: 0 0 0 2px var(--surface);
+      }
+
+      /* API 설정 팝업 모달 */
+      .ai-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background: rgba(2, 6, 23, 0.7);
+        backdrop-filter: blur(4px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .ai-modal-backdrop.hidden {
+        display: none !important;
+      }
+      .ai-modal-card {
+        width: 100%;
+        max-width: 420px;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 16px;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      }
+      .ai-modal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .ai-modal-head strong {
+        font-size: 0.95rem;
+      }
+      .ai-modal-body label {
+        display: block;
+        color: var(--text-muted);
+        margin-bottom: 4px;
+        font-size: 0.76rem;
+      }
+      .ai-modal-body input, .ai-modal-body select {
+        width: 100%;
+        padding: 9px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--text);
+        font-size: 0.84rem;
+        margin-bottom: 11px;
+        box-sizing: border-box;
+      }
+      .ai-modal-note {
+        font-size: 0.74rem;
+        color: var(--text-muted);
+        line-height: 1.45;
+        margin: 0 0 12px;
+      }
+
+      /* AI 해독 패널 */
       .ai-panel {
         margin-top: 14px;
         padding-top: 14px;
@@ -117,34 +203,11 @@
         border-radius: 10px;
         border: 1px solid var(--border);
         background: var(--surface-2);
+        color: var(--text);
         font-size: 0.84rem;
         outline: none;
       }
       .ai-ask-input:focus { border-color: var(--accent); }
-      .ai-settings {
-        margin-top: 10px;
-        padding: 12px;
-        border-radius: 12px;
-        background: var(--surface-2);
-        border: 1px solid var(--border);
-        font-size: 0.8rem;
-      }
-      .ai-settings label {
-        display: block;
-        color: var(--text-muted);
-        margin-bottom: 4px;
-        font-size: 0.75rem;
-      }
-      .ai-settings input, .ai-settings select {
-        width: 100%;
-        padding: 8px 10px;
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        font-size: 0.83rem;
-        margin-bottom: 8px;
-        box-sizing: border-box;
-      }
       .ai-result {
         margin-top: 12px;
         padding: 13px 14px;
@@ -341,12 +404,7 @@
       const oldName = cols[10];
 
       if (name.startsWith("<") && name.endsWith(", First>")) {
-        pendingRange = {
-          start: cp,
-          label: name.slice(1, -8),
-          cat,
-          bidi
-        };
+        pendingRange = { start: cp, label: name.slice(1, -8), cat, bidi };
       } else if (name.startsWith("<") && name.endsWith(", Last>") && pendingRange) {
         ranges.push({
           start: pendingRange.start,
@@ -358,14 +416,7 @@
         pendingRange = null;
       } else {
         const displayName = name === "<control>" && oldName ? `${oldName} (CONTROL)` : name;
-        map.set(cp, {
-          name: displayName,
-          cat,
-          bidi,
-          decomp,
-          numeric,
-          oldName
-        });
+        map.set(cp, { name: displayName, cat, bidi, decomp, numeric, oldName });
       }
     }
 
@@ -374,7 +425,6 @@
   }
 
   async function fetchUcdText() {
-    // 1) 브라우저 Cache API에서 먼저 조회 (오프라인·0초 로딩)
     if ("caches" in window) {
       try {
         const cache = await caches.open(UCD_CACHE_NAME);
@@ -385,7 +435,6 @@
       } catch {}
     }
 
-    // 2) CDN 순차 다운로드 후 Cache API에 영구 저장
     for (const url of UCD_URLS) {
       try {
         const res = await fetch(url);
@@ -455,7 +504,6 @@
     };
   }
 
-  // 다른 스크립트에서도 활용할 수 있게 공개
   window.getUnicodeUCD = lookupUcd;
 
   // --- 현재 화면 문자 정보 수집 ---
@@ -497,7 +545,6 @@
     return false;
   }
 
-  // --- 공식 UCD 정보로 상단 영문명 & '문자 뜻 & 해독' 카드 자동 보강 ---
   function applyUcdToCurrentChar() {
     const ctx = getCurrentContext();
     const ucd = lookupUcd(ctx.cp);
@@ -511,7 +558,6 @@
         : ucd.name;
     }
 
-    // 내장 사전이나 한글 음절이 이미 채운 경우는 유지, "자동 안내"일 때만 UCD 상세 정보로 승격
     const badgeEl = document.getElementById("meaning-reading-badge");
     const textEl = document.getElementById("meaning-text");
     if (!badgeEl || !textEl) return;
@@ -551,13 +597,12 @@
         <div class="ucd-tip">
           ${getApiKey()
             ? "💡 위 공식 명칭을 바탕으로 아래 <strong>✨ 앱에서 바로 해독</strong>(또는 <strong>⚡ 자동 해독 ON</strong>)을 쓰면 한글 뜻과 유래까지 정확히 풀어줍니다."
-            : "💡 공식 영문 명칭이 자동 조회되었습니다. 아래 <strong>💬 질문 복사 → 제미니 열기</strong>로 한글 뜻과 유래를 바로 물어보세요!"}
+            : "💡 공식 영문 명칭이 자동 조회되었습니다. 우측 상단 <strong>⚙️</strong>에서 무료 API 키를 넣거나, 아래 <strong>💬 질문 복사</strong>로 바로 물어보세요!"}
         </div>
       </div>
     `;
   }
 
-  // --- 프롬프트 생성 (공식 UCD 명칭 포함으로 정확도 대폭 향상) ---
   function buildPrompt(ctx, customQuestion = "") {
     const ucdLine = ctx.ucd && !ctx.ucd.unassigned
       ? `유니코드 공식 명칭(UCD): ${ctx.ucd.name} / 분류: ${CAT_KO[ctx.ucd.cat] || ctx.ucd.cat}${ctx.ucd.numeric ? ` / 숫자 값: ${ctx.ucd.numeric}` : ""}`
@@ -635,12 +680,82 @@
     throw lastError || new Error("사용 가능한 Gemini 모델을 찾지 못했습니다.");
   }
 
-  // --- UI 렌더링 ---
+  // --- 우측 상단 헤더 설정 버튼 & 팝업 모달 마운트 ---
+  function mountHeaderSettingsAndModal() {
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn && !document.getElementById("btn-ai-settings")) {
+      const actionsWrap = document.createElement("div");
+      actionsWrap.className = "ai-header-actions";
+      themeBtn.parentNode.insertBefore(actionsWrap, themeBtn);
+      actionsWrap.appendChild(themeBtn);
+
+      const gearBtn = document.createElement("button");
+      gearBtn.id = "btn-ai-settings";
+      gearBtn.type = "button";
+      gearBtn.className = "btn btn-sm ai-gear-btn";
+      gearBtn.title = "Gemini API 키 및 AI 설정";
+      gearBtn.setAttribute("aria-label", "Gemini API 설정");
+      gearBtn.textContent = "⚙️";
+      actionsWrap.appendChild(gearBtn);
+    }
+
+    if (!document.getElementById("ai-settings-modal")) {
+      const modal = document.createElement("div");
+      modal.id = "ai-settings-modal";
+      modal.className = "ai-modal-backdrop hidden";
+      modal.innerHTML = `
+        <div class="ai-modal-card" role="dialog" aria-modal="true" aria-label="Gemini AI 설정">
+          <div class="ai-modal-head">
+            <strong>⚙️ Gemini AI 설정</strong>
+            <button id="btn-ai-modal-close" class="btn btn-sm" type="button" aria-label="닫기">✕</button>
+          </div>
+          <div class="ai-modal-body">
+            <label for="ai-key-input">Google AI Studio 무료 API 키</label>
+            <input id="ai-key-input" type="password" placeholder="AQ... 또는 AIza... 키 붙여넣기" autocomplete="off" />
+
+            <label for="ai-model-select">사용할 Gemini 모델</label>
+            <select id="ai-model-select">
+              ${MODEL_OPTIONS.map((m) => `<option value="${m.id}">${escapeHTML(m.label)}</option>`).join("")}
+            </select>
+
+            <p class="ai-modal-note">
+              🔒 입력한 API 키는 GitHub에 올라가지 않고 현재 기기의 브라우저에만 안전하게 저장됩니다.
+            </p>
+
+            <div class="ai-controls">
+              <button id="btn-ai-save-key" class="btn btn-primary btn-sm" type="button">💾 저장</button>
+              <button id="btn-ai-clear-key" class="btn btn-sm" type="button">🗑️ 키 삭제</button>
+              <button id="btn-ai-export-dict" class="btn btn-sm" type="button">📦 해독 기록 복사</button>
+              <a class="btn btn-sm" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">🔑 무료 키 발급 ↗</a>
+            </div>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+    }
+  }
+
+  function openSettingsModal() {
+    const modal = document.getElementById("ai-settings-modal");
+    if (!modal) return;
+    const keyInput = document.getElementById("ai-key-input");
+    const modelSel = document.getElementById("ai-model-select");
+    if (keyInput) keyInput.value = getApiKey();
+    if (modelSel) modelSel.value = getSelectedModel();
+    modal.classList.remove("hidden");
+  }
+
+  function closeSettingsModal() {
+    document.getElementById("ai-settings-modal")?.classList.add("hidden");
+  }
+
+  // --- UI 렌더링 (API 키 버튼 제거로 깔끔해진 AI 패널) ---
   function mountUI() {
+    injectStyles();
+    mountHeaderSettingsAndModal();
+
     const meaningCard = document.getElementById("meaning-card");
     if (!meaningCard || document.getElementById("ai-panel")) return;
-
-    injectStyles();
 
     const panel = document.createElement("div");
     panel.id = "ai-panel";
@@ -657,29 +772,11 @@
       <div class="ai-controls">
         <button id="btn-ai-decode" class="btn btn-primary btn-sm" type="button">✨ 앱에서 바로 해독</button>
         <button id="btn-ai-web" class="btn btn-sm" type="button">💬 질문 복사 → 제미니 열기</button>
-        <button id="btn-ai-settings" class="btn btn-sm" type="button">⚙️ API 키</button>
       </div>
 
       <div class="ai-ask-row">
         <input id="ai-custom-question" class="ai-ask-input" type="text" placeholder="질문 입력 (비우고 누르면 '이 문자 뜻 좀 알려줘!')" />
         <button id="btn-ai-ask" class="btn btn-sm" type="button">질문</button>
-      </div>
-
-      <div id="ai-settings-box" class="ai-settings hidden">
-        <label for="ai-key-input">Google AI Studio 무료 API 키 (이 기기 브라우저에만 저장됨)</label>
-        <input id="ai-key-input" type="password" placeholder="AQ... 또는 AIza... 키 붙여넣기" autocomplete="off" />
-
-        <label for="ai-model-select">사용할 Gemini 모델</label>
-        <select id="ai-model-select">
-          ${MODEL_OPTIONS.map((m) => `<option value="${m.id}">${escapeHTML(m.label)}</option>`).join("")}
-        </select>
-
-        <div class="ai-controls">
-          <button id="btn-ai-save-key" class="btn btn-primary btn-sm" type="button">💾 저장</button>
-          <button id="btn-ai-clear-key" class="btn btn-sm" type="button">🗑️ 키 삭제</button>
-          <button id="btn-ai-export-dict" class="btn btn-sm" type="button">📦 해독 기록 복사</button>
-          <a class="btn btn-sm" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">🔑 무료 키 발급 ↗</a>
-        </div>
       </div>
 
       <div id="ai-result-box" class="ai-result hidden"></div>
@@ -694,6 +791,7 @@
   function updateModeBadge() {
     const badge = document.getElementById("ai-mode-badge");
     const autoBtn = document.getElementById("btn-ai-auto-toggle");
+    const gearBtn = document.getElementById("btn-ai-settings");
     const hasKey = Boolean(getApiKey());
     const autoOn = isAutoDecodeOn();
 
@@ -711,6 +809,11 @@
       autoBtn.classList.toggle("hidden", !hasKey);
       autoBtn.classList.toggle("on", autoOn);
       autoBtn.textContent = autoOn ? "⚡ 자동 해독 ON" : "⚡ 자동 해독 OFF";
+    }
+
+    if (gearBtn) {
+      gearBtn.classList.toggle("has-key", hasKey);
+      gearBtn.title = hasKey ? "Gemini AI 설정 (API 키 등록됨)" : "Gemini AI 설정 (API 키 미등록)";
     }
   }
 
@@ -739,16 +842,14 @@
   async function runInAppDecode({ forceRefresh = false, customQuestion = "" } = {}) {
     if (isLoading) return;
 
-    // 공식 UCD DB가 로딩 중이면 최대 1.2초 대기해 정확한 영문 명칭을 확보
     await Promise.race([ensureUcdLoaded(), new Promise((r) => setTimeout(r, 1200))]);
 
     const ctx = getCurrentContext();
     const apiKey = getApiKey();
 
     if (!apiKey) {
-      const settingsBox = document.getElementById("ai-settings-box");
-      if (settingsBox) settingsBox.classList.remove("hidden");
-      showToast("무료 API 키를 넣으면 앱 안에서 바로 해독돼요! (또는 '질문 복사' 버튼 이용)");
+      openSettingsModal();
+      showToast("무료 API 키를 넣으면 앱 안에서 바로 해독돼요! (또는 '질문 복사' 이용)");
       return;
     }
 
@@ -792,7 +893,6 @@
         saveCache(cache);
       }
 
-      // 응답이 돌아왔을 때 사용자가 다른 글자로 이미 이동했다면 화면 덮어쓰지 않음
       if (getCurrentContext().hex === targetHex) {
         showResult({
           html: renderSimpleMarkdown(text),
@@ -919,17 +1019,14 @@
       if (e.key === "Enter") handleCustomAsk();
     });
 
-    document.getElementById("btn-ai-settings")?.addEventListener("click", () => {
-      const box = document.getElementById("ai-settings-box");
-      if (!box) return;
-      const willOpen = box.classList.contains("hidden");
-      box.classList.toggle("hidden");
-      if (willOpen) {
-        const keyInput = document.getElementById("ai-key-input");
-        const modelSel = document.getElementById("ai-model-select");
-        if (keyInput) keyInput.value = getApiKey();
-        if (modelSel) modelSel.value = getSelectedModel();
-      }
+    // 우측 상단 톱니바퀴 & 모달 제어
+    document.getElementById("btn-ai-settings")?.addEventListener("click", openSettingsModal);
+    document.getElementById("btn-ai-modal-close")?.addEventListener("click", closeSettingsModal);
+    document.getElementById("ai-settings-modal")?.addEventListener("click", (e) => {
+      if (e.target.id === "ai-settings-modal") closeSettingsModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeSettingsModal();
     });
 
     document.getElementById("btn-ai-save-key")?.addEventListener("click", () => {
@@ -938,7 +1035,7 @@
       setApiKey(key);
       setSelectedModel(model);
       updateModeBadge();
-      document.getElementById("ai-settings-box")?.classList.add("hidden");
+      closeSettingsModal();
       showToast(key ? "API 키를 이 기기에 안전하게 저장했어요! ✨" : "키가 비어 있어 복사 이동 모드로 전환했습니다.");
     });
 
@@ -965,7 +1062,6 @@
       codeObs.observe(codeTarget, { childList: true, characterData: true, subtree: true });
     }
 
-    // app.js가 비동기 폰트 로딩 후 "자동 안내"를 채울 때도 즉시 공식 UCD 정보로 승격
     const badgeTarget = document.getElementById("meaning-reading-badge");
     if (badgeTarget) {
       const badgeObs = new MutationObserver(() => applyUcdToCurrentChar());
