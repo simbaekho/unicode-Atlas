@@ -1,4 +1,5 @@
-// app.js — Unicode Atlas 핵심 엔진 (목록형 + 평면표 듀얼 뷰어 + 초대형 문자 자동 축소 Auto-Fit 탑재)
+// app.js — Unicode Atlas 핵심 엔진
+// (미할당/글리프 누락 4단계 구분 + SMP 로드맵 평면표 연동 + 초대형 문자 Auto-Fit 탑재)
 (() => {
   const { BLOCKS, EXTRA_PDF_BLOCKS, PRESETS, RANDOM_POOLS } = window.UNICODE_DATA;
   const MEANINGS = window.CHAR_MEANINGS || {};
@@ -13,6 +14,7 @@
   let currentBlockPage = 0;
   let filterMeaningOnly = false;
   let activeFontName = "Noto Sans";
+  let currentVisualStatus = "ok";
 
   // 블록 탐색 모드 ('list' | 'plane') 및 평면표 상태
   let blockViewMode = loadStorage("unicode_atlas_block_mode", "plane");
@@ -102,6 +104,45 @@
     return "FMT";
   }
 
+  // --- 특수 코드포인트 & UCD 기반 상태 분류기 ---
+  function getSpecialKind(cp) {
+    if ((cp >= 0xFDD0 && cp <= 0xFDEF) || (cp & 0xFFFF) === 0xFFFE || (cp & 0xFFFF) === 0xFFFF) {
+      return "nonchar";
+    }
+    if (cp >= 0xD800 && cp <= 0xDFFF) return "surrogate";
+    if ((cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD) || (cp >= 0x100000 && cp <= 0x10FFFD)) {
+      return "pua";
+    }
+    if (isControlOrInvisible(cp)) return "control";
+    return null;
+  }
+
+  function getUcdEntry(cp) {
+    return typeof window.getUnicodeUCD === "function" ? window.getUnicodeUCD(cp) : null;
+  }
+
+  function classifyCodePoint(cp, fontName, tofuChecker = null) {
+    const special = getSpecialKind(cp);
+    if (special === "nonchar" || special === "surrogate" || special === "control") {
+      return { status: special, ucd: getUcdEntry(cp) };
+    }
+    if (special === "pua") {
+      const isTofu = tofuChecker ? tofuChecker(cp) : detectTofu(cp, fontName);
+      return { status: isTofu ? "pua-empty" : "pua-rendered", ucd: getUcdEntry(cp) };
+    }
+
+    const ucd = getUcdEntry(cp);
+    if (ucd && (ucd.unassigned || ucd.cat === "Cn")) {
+      return { status: "unassigned", ucd };
+    }
+
+    const isTofu = tofuChecker ? tofuChecker(cp) : detectTofu(cp, fontName);
+    if (isTofu) {
+      return { status: ucd ? "missing-glyph" : "tofu-unknown", ucd };
+    }
+    return { status: "ok", ucd };
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     const el = $("toast");
@@ -126,13 +167,13 @@
     }
   }
 
-  // --- 평면표 & 타일 오버플로우 방지 스타일 동적 주입 ---
+  // --- 평면표, 로드맵 구분 & 타일 상태 스타일 동적 주입 ---
   function injectPlaneTableStyles() {
     if (document.getElementById("plane-table-styles")) return;
     const style = document.createElement("style");
     style.id = "plane-table-styles";
     style.textContent = `
-      /* 초대형 문자(쐐기문자·이집트 상형문자 등) 타일 이탈 방지 */
+      /* 초대형 문자 타일 이탈 방지 + 4단계 상태 구분 */
       .block-tile {
         display: flex !important;
         flex-direction: column !important;
@@ -158,10 +199,93 @@
         flex-shrink: 0;
         margin-top: 2px;
       }
-      .block-tile .meaning-dot {
+      .block-tile .meaning-dot { z-index: 3; }
+
+      /* 미할당 vs 글리프 누락 vs 비문자 타일 스타일 */
+      .block-tile.tile-unassigned {
+        opacity: 0.48;
+        border-style: dashed !important;
+        background: transparent !important;
+      }
+      .block-tile.tile-unassigned:hover { opacity: 0.85; }
+      .block-tile.tile-unassigned .tile-glyph {
+        font-size: 1.15rem !important;
+        color: var(--text-muted);
+        font-family: ui-monospace, Menlo, monospace !important;
+      }
+      .block-tile.tile-missing {
+        border: 1px dashed rgba(251, 191, 36, 0.72) !important;
+        background: rgba(251, 191, 36, 0.08) !important;
+      }
+      .block-tile.tile-missing .tile-glyph {
+        font-size: 1.15rem !important;
+        color: #fbbf24;
+        font-family: ui-monospace, Menlo, monospace !important;
+      }
+      .block-tile .missing-dot {
+        position: absolute;
+        top: 3px;
+        left: 4px;
+        font-size: 0.6rem;
+        line-height: 1;
+        color: #fbbf24;
         z-index: 3;
       }
+      .block-tile.tile-nonchar {
+        opacity: 0.52;
+        border: 1px dashed rgba(148, 163, 184, 0.5) !important;
+      }
+      .block-tile.tile-nonchar .tile-glyph {
+        font-size: 1.05rem !important;
+        color: var(--danger);
+        font-family: ui-monospace, Menlo, monospace !important;
+      }
+      .block-tile.tile-pua {
+        border: 1px dashed rgba(96, 165, 250, 0.5) !important;
+      }
+      .block-tile.tile-pua .tile-glyph {
+        font-size: 0.74rem !important;
+        color: var(--accent);
+        font-weight: 800;
+        font-family: ui-monospace, Menlo, monospace !important;
+      }
 
+      /* 상세 뷰 상태 배지 & 안내 박스 */
+      .badge-unassigned {
+        background: rgba(148, 163, 184, 0.16) !important;
+        border-color: rgba(148, 163, 184, 0.45) !important;
+        color: var(--text-muted) !important;
+      }
+      .badge-missing {
+        background: rgba(251, 191, 36, 0.16) !important;
+        border-color: rgba(251, 191, 36, 0.6) !important;
+        color: #fbbf24 !important;
+      }
+      .warning-box.info-unassigned {
+        border-color: rgba(148, 163, 184, 0.45) !important;
+        background: rgba(148, 163, 184, 0.1) !important;
+        color: var(--text) !important;
+      }
+      .warning-box.info-roadmap {
+        border-color: rgba(167, 139, 250, 0.6) !important;
+        background: rgba(139, 92, 246, 0.12) !important;
+        color: var(--text) !important;
+      }
+      .warning-box.info-pua {
+        border-color: rgba(96, 165, 250, 0.5) !important;
+        background: rgba(96, 165, 250, 0.1) !important;
+        color: var(--text) !important;
+      }
+      .tile-legend {
+        margin-top: 6px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 0.72rem;
+        color: var(--text-muted);
+      }
+
+      /* 평면표 스위치 & 테이블 */
       .block-mode-switch {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -242,6 +366,7 @@
         padding: 6px 4px;
       }
       .plane-cell {
+        position: relative;
         cursor: pointer;
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-weight: 700;
@@ -257,6 +382,39 @@
         color: var(--danger);
         opacity: 0.62;
         text-decoration: line-through;
+      }
+      /* 🗺️ SMP 로드맵 통째 예약 구역 (기존 구역과 확연히 구분) */
+      .plane-cell.roadmap-reserved {
+        background: repeating-linear-gradient(
+          -45deg,
+          rgba(139, 92, 246, 0.16),
+          rgba(139, 92, 246, 0.16) 5px,
+          rgba(139, 92, 246, 0.06) 5px,
+          rgba(139, 92, 246, 0.06) 10px
+        ) !important;
+        color: #c4b5fd !important;
+        border: 1px dashed rgba(167, 139, 250, 0.85) !important;
+        text-decoration: none !important;
+        opacity: 1 !important;
+      }
+      .plane-cell.roadmap-reserved small {
+        display: block;
+        font-family: inherit;
+        font-size: 0.58rem;
+        font-weight: 700;
+        color: #a78bfa;
+        line-height: 1.1;
+      }
+      /* ⚡ 일부 SMP 로드맵 예약이 포함된 할당 구역 */
+      .plane-cell.roadmap-partial::after {
+        content: "";
+        position: absolute;
+        top: 3px;
+        right: 3px;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: #a78bfa;
       }
       .plane-cell.plane-pua {
         color: var(--accent);
@@ -282,6 +440,30 @@
         background: var(--surface-2);
         color: var(--text-muted);
         font-size: 0.72rem;
+      }
+      .plane-legend-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 7px;
+        font-size: 0.72rem;
+        color: var(--text-muted);
+      }
+      .plane-legend-items {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 9px;
+        align-items: center;
+      }
+      .plane-legend-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        margin-right: 3px;
+        vertical-align: middle;
       }
       .plane-subblocks {
         margin-top: 10px;
@@ -321,6 +503,52 @@
         border-color: var(--accent);
         background: rgba(96, 165, 250, 0.18);
         color: var(--accent);
+      }
+      /* 평면표 내 SMP 로드맵 예약 안내 박스 */
+      .plane-roadmap-box {
+        margin-top: 10px;
+        padding: 10px 11px;
+        border-radius: 10px;
+        border: 1px dashed rgba(167, 139, 250, 0.75);
+        background: rgba(139, 92, 246, 0.09);
+      }
+      .plane-roadmap-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 0.78rem;
+        font-weight: 800;
+        color: #c4b5fd;
+        margin-bottom: 7px;
+      }
+      .plane-roadmap-item {
+        padding: 7px 9px;
+        border-radius: 8px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        margin-bottom: 6px;
+        font-size: 0.76rem;
+      }
+      .plane-roadmap-item:last-child { margin-bottom: 0; }
+      .plane-roadmap-item-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-bottom: 3px;
+      }
+      .plane-roadmap-item strong { color: #c4b5fd; }
+      .plane-roadmap-item code {
+        font-size: 0.7rem;
+        color: var(--text-muted);
+      }
+      .plane-roadmap-item p {
+        margin: 0 0 6px;
+        color: var(--text-muted);
+        line-height: 1.45;
       }
     `;
     document.head.appendChild(style);
@@ -384,19 +612,15 @@
     return cleanName;
   }
 
-  // --- 토푸(네모 박스 깨짐) 자동 감지기 ---
-  function detectTofu(cp, fontName) {
-    if (isControlOrInvisible(cp) || cp === 0x0020 || cp === 0x3000) return false;
-    const ch = safeChar(cp);
-    if (!ch) return true;
-
+  // --- 고속 배치 토푸 감지기 (64칸 블록 뷰어 및 단일 상세 공용) ---
+  function createTofuChecker(fontName) {
     try {
-      const size = 64;
+      const size = 40;
       const c = document.createElement("canvas");
       c.width = size;
       c.height = size;
       const ctx = c.getContext("2d", { willReadFrequently: true });
-      const fontSpec = `44px "${fontName}", "Noto Sans", sans-serif`;
+      const fontSpec = `28px "${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
 
       const renderAlpha = (str) => {
         ctx.clearRect(0, 0, size, size);
@@ -415,30 +639,38 @@
         return { alpha, nonZero };
       };
 
-      const target = renderAlpha(ch);
-      if (target.nonZero === 0) return true;
-
       const ref1 = renderAlpha(String.fromCodePoint(0x10FFFD));
       const ref2 = renderAlpha(String.fromCodePoint(0x0378));
 
       const isSame = (a, b) => {
-        if (Math.abs(a.nonZero - b.nonZero) > 8) return false;
+        if (Math.abs(a.nonZero - b.nonZero) > 6) return false;
         let diff = 0;
         for (let i = 0; i < a.alpha.length; i++) {
           if (Math.abs(a.alpha[i] - b.alpha[i]) > 25) diff++;
-          if (diff > 12) return false;
+          if (diff > 10) return false;
         }
         return true;
       };
 
-      return isSame(target, ref1) || isSame(target, ref2);
+      return (cp) => {
+        if (isControlOrInvisible(cp) || cp === 0x0020 || cp === 0x3000) return false;
+        const ch = safeChar(cp);
+        if (!ch) return true;
+        const target = renderAlpha(ch);
+        if (target.nonZero === 0) return true;
+        return isSame(target, ref1) || isSame(target, ref2);
+      };
     } catch {
-      return false;
+      return () => false;
     }
   }
 
-  // --- 캔버스 렌더링 (가로·세로 모두 자동 맞춤) ---
-  function drawGlyphCanvas(canvas, cp, fontName, { transparent = false, guides = true } = {}) {
+  function detectTofu(cp, fontName) {
+    return createTofuChecker(fontName)(cp);
+  }
+
+  // --- 캔버스 렌더링 (상태별 시각화 + 가로·세로 자동 맞춤) ---
+  function drawGlyphCanvas(canvas, cp, fontName, { transparent = false, guides = true, status = "ok" } = {}) {
     const ctx = canvas.getContext("2d");
     const w = canvas.width;
     const h = canvas.height;
@@ -469,30 +701,100 @@
       ctx.restore();
     }
 
-    const fgColor = transparent ? "#111827" : (isDark ? "#f8fafc" : "#0f172a");
-
-    if (isControlOrInvisible(cp)) {
-      const tag = getInvisibleTag(cp);
+    const drawStatusCard = ({ stroke, icon, title, sub, extra = "" }) => {
       ctx.save();
-      ctx.strokeStyle = "#f87171";
+      ctx.strokeStyle = stroke;
       ctx.lineWidth = 4;
       ctx.setLineDash([12, 8]);
-      ctx.strokeRect(72, 95, w - 144, h - 190);
+      ctx.strokeRect(56, 66, w - 112, h - 132);
       ctx.setLineDash([]);
 
-      ctx.fillStyle = "#f87171";
-      ctx.font = "800 54px ui-monospace, Menlo, monospace";
+      ctx.fillStyle = stroke;
+      ctx.font = "800 84px ui-monospace, Menlo, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(tag, w / 2, h / 2 - 14);
+      ctx.fillText(icon, w / 2, h / 2 - 44);
+
+      ctx.font = "800 24px ui-monospace, Menlo, monospace";
+      ctx.fillText(title, w / 2, h / 2 + 26);
 
       ctx.fillStyle = isDark ? "#94a3b8" : "#475569";
-      ctx.font = "600 24px ui-monospace, Menlo, monospace";
-      ctx.fillText(formatCode(cp), w / 2, h / 2 + 44);
+      ctx.font = "600 20px 'Noto Sans KR', sans-serif";
+      ctx.fillText(sub, w / 2, h / 2 + 64);
+
+      if (extra) {
+        ctx.fillStyle = "#c4b5fd";
+        ctx.font = "700 17px 'Noto Sans KR', sans-serif";
+        ctx.fillText(extra, w / 2, h / 2 + 98);
+      }
       ctx.restore();
+    };
+
+    if (status === "control" || isControlOrInvisible(cp)) {
+      const tag = getInvisibleTag(cp);
+      drawStatusCard({
+        stroke: "#f87171",
+        icon: tag,
+        title: formatCode(cp),
+        sub: "제어 · 투명 문자"
+      });
       return;
     }
 
+    if (status === "unassigned") {
+      const rm = window.SMP_ROADMAP?.findReservation(cp);
+      drawStatusCard({
+        stroke: rm ? "#a78bfa" : "#94a3b8",
+        icon: "∅",
+        title: "UNASSIGNED",
+        sub: `${formatCode(cp)} · 미할당 코드`,
+        extra: rm ? `🗺️ 예약: ${rm.koName.slice(0, 18)}` : ""
+      });
+      return;
+    }
+
+    if (status === "missing-glyph") {
+      drawStatusCard({
+        stroke: "#fbbf24",
+        icon: "□",
+        title: "NO FONT GLYPH",
+        sub: `${formatCode(cp)} · 글리프 누락 (실존 문자)`,
+        extra: "아래 공식 PDF 차트에서 원본 확인"
+      });
+      return;
+    }
+
+    if (status === "nonchar") {
+      drawStatusCard({
+        stroke: "#f87171",
+        icon: "⊘",
+        title: "NONCHARACTER",
+        sub: `${formatCode(cp)} · 비문자 (영구 예약)`
+      });
+      return;
+    }
+
+    if (status === "surrogate") {
+      drawStatusCard({
+        stroke: "#94a3b8",
+        icon: "⇄",
+        title: "SURROGATE",
+        sub: `${formatCode(cp)} · UTF-16 서로게이트`
+      });
+      return;
+    }
+
+    if (status === "pua-empty") {
+      drawStatusCard({
+        stroke: "#60a5fa",
+        icon: "✎",
+        title: "PRIVATE USE",
+        sub: `${formatCode(cp)} · 사용자 자유 영역 (PUA)`
+      });
+      return;
+    }
+
+    const fgColor = transparent ? "#111827" : (isDark ? "#f8fafc" : "#0f172a");
     const ch = safeChar(cp);
     ctx.save();
     ctx.fillStyle = fgColor;
@@ -500,7 +802,7 @@
     ctx.textBaseline = "middle";
 
     let fontSize = 210;
-    const fontStack = `"${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    const fontStack = `"${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
     ctx.font = `${fontSize}px ${fontStack}`;
 
     const metrics = ctx.measureText(ch);
@@ -536,13 +838,13 @@
     const tiles = grid.querySelectorAll(".block-tile");
     if (!tiles.length) return;
 
-    const sampleEl = grid.querySelector(".tile-glyph[data-control='0']") || tiles[0].querySelector(".tile-glyph");
+    const sampleEl = grid.querySelector(".tile-glyph[data-special='0']") || tiles[0].querySelector(".tile-glyph");
     if (!sampleEl) return;
 
     const baseFontSize = parseFloat(window.getComputedStyle(sampleEl).fontSize) || 26;
     const measureCanvas = document.createElement("canvas");
     const mctx = measureCanvas.getContext("2d");
-    const fontStack = `"${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    const fontStack = `"${fontName}", "Noto Sans", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
     mctx.font = `${baseFontSize}px ${fontStack}`;
 
     tiles.forEach((tile) => {
@@ -561,7 +863,7 @@
       const maxW = Math.max(24, tileW - 10);
       const maxH = Math.max(22, tileH - codeH - 14);
 
-      if (glyphEl.dataset.control === "1") {
+      if (glyphEl.dataset.special === "1") {
         const w = glyphEl.scrollWidth || 0;
         if (w > maxW) {
           glyphEl.style.transform = `scale(${Math.max(0.45, maxW / w).toFixed(3)})`;
@@ -586,7 +888,6 @@
 
       if (scale < 0.96) {
         const clamped = Math.max(0.22, scale);
-        // 아래로 길게 처지는 글자(예: 12031, 12425~1242B)는 위쪽으로 미세 보정
         let shiftY = 0;
         if (m.actualBoundingBoxAscent !== undefined && m.actualBoundingBoxDescent !== undefined) {
           const descentExcess = m.actualBoundingBoxDescent - baseFontSize * 0.25;
@@ -742,49 +1043,104 @@
     const { block, index } = findBlock(cp);
     const meaningEntry = MEANINGS[hex];
     const hangulInfo = analyzeHangulSyllable(cp);
+    const roadmapRes = window.SMP_ROADMAP?.findReservation(cp) || null;
 
     if (updateHash && location.hash !== `#${codeStr}`) {
       history.replaceState(null, "", `#${codeStr}`);
     }
 
+    const targetFont = block && block.font ? block.font : "Noto Sans";
+    activeFontName = targetFont;
     $("char-code-display").textContent = codeStr;
+    $("font-status-badge").textContent = `⏳ ${targetFont} 로딩...`;
+    $("font-status-badge").className = "badge";
+
+    await loadNotoFont(targetFont, ch);
+    const { status, ucd } = classifyCodePoint(cp, targetFont);
+    currentVisualStatus = status;
+
+    // 상단 제목 & 영문 명칭
     if (meaningEntry) {
       $("char-name-display").textContent = meaningEntry.ko;
       $("char-en-name").textContent = meaningEntry.en;
     } else if (hangulInfo) {
       $("char-name-display").textContent = hangulInfo.title;
       $("char-en-name").textContent = `HANGUL SYLLABLE (${hangulInfo.reading})`;
-    } else if (isControlOrInvisible(cp)) {
+    } else if (status === "unassigned") {
+      $("char-name-display").textContent = roadmapRes
+        ? `미할당 · ${roadmapRes.koName} 예약`
+        : `미할당 코드포인트 (${codeStr})`;
+      $("char-en-name").textContent = roadmapRes
+        ? `SMP ROADMAP RESERVED — ${roadmapRes.enName}`
+        : `UNASSIGNED CODE POINT (${codeStr})`;
+    } else if (status === "nonchar") {
+      $("char-name-display").textContent = `비문자 — Noncharacter (${codeStr})`;
+      $("char-en-name").textContent = "PERMANENTLY RESERVED NONCHARACTER";
+    } else if (status === "surrogate") {
+      $("char-name-display").textContent = `UTF-16 서로게이트 (${codeStr})`;
+      $("char-en-name").textContent = "UTF-16 SURROGATE CODE POINT";
+    } else if (status === "pua-empty" || status === "pua-rendered") {
+      $("char-name-display").textContent = `사용자 자유 영역 — PUA (${codeStr})`;
+      $("char-en-name").textContent = block ? `${block.name} (${codeStr})` : `PRIVATE USE AREA (${codeStr})`;
+    } else if (status === "control") {
       $("char-name-display").textContent = `제어 · 투명 문자 (${getInvisibleTag(cp)})`;
-      $("char-en-name").textContent = block ? block.name : "Control / Format Character";
+      $("char-en-name").textContent = ucd?.name || (block ? block.name : "Control / Format Character");
     } else {
       $("char-name-display").textContent = block ? `${block.koName} 문자` : `유니코드 문자 ${codeStr}`;
-      $("char-en-name").textContent = block ? `${block.name} (${codeStr})` : codeStr;
+      $("char-en-name").textContent = ucd?.name || (block ? `${block.name} (${codeStr})` : codeStr);
     }
 
-    const targetFont = block && block.font ? block.font : "Noto Sans";
-    activeFontName = targetFont;
-    $("font-status-badge").textContent = `⏳ ${targetFont} 로딩...`;
-    $("font-status-badge").className = "badge";
+    // 캔버스 렌더링
+    drawGlyphCanvas($("glyph-canvas"), cp, targetFont, { transparent: false, guides: showGuides, status });
 
-    await loadNotoFont(targetFont, ch);
-    drawGlyphCanvas($("glyph-canvas"), cp, targetFont, { transparent: false, guides: showGuides });
-
-    const isTofu = detectTofu(cp, targetFont);
+    // 상태 배지 & 4단계 안내 박스 (미할당 vs 글리프 누락 명확 분리)
     const tofuBox = $("tofu-warning");
-    if (isTofu) {
-      $("font-status-badge").textContent = `⚠️ 폰트 미지원 (토푸 감지)`;
+    tofuBox.className = "warning-box hidden";
+
+    if (status === "unassigned") {
+      $("font-status-badge").textContent = roadmapRes ? `🗺️ 미할당 · 로드맵 예약` : `∅ 미할당 코드 (문자 없음)`;
+      $("font-status-badge").className = "badge badge-unassigned";
+      tofuBox.className = roadmapRes ? "warning-box info-roadmap" : "warning-box info-unassigned";
+      tofuBox.innerHTML = roadmapRes
+        ? `<strong>🗺️ SMP 로드맵 예약 구역 (${escapeHTML(roadmapRes.range)})</strong><br/>아직 유니코드에 미할당된 빈 자리이며, <strong>${escapeHTML(roadmapRes.koName)}</strong> 등재를 위해 예약되어 있습니다. ${escapeHTML(roadmapRes.desc)} <button id="btn-inline-roadmap" class="btn btn-sm" type="button" style="margin-top:6px;">🗺️ SMP 로드맵에서 보기 →</button>`
+        : `<strong>∅ 미할당 코드포인트입니다.</strong> 폰트가 깨진 것이 아니라 유니코드 공식 표준(UCD)에 아직 글자가 배정되지 않은 빈 자리입니다.`;
+      $("btn-inline-roadmap")?.addEventListener("click", () => {
+        window.SMP_ROADMAP?.openRoadmapTab(roadmapRes.zoneId);
+      });
+    } else if (status === "missing-glyph") {
+      $("font-status-badge").textContent = `⚠️ 글리프 누락 (실존 문자)`;
+      $("font-status-badge").className = "badge badge-missing";
+      tofuBox.className = "warning-box";
+      tofuBox.innerHTML = `<strong>⚠️ 실존 문자지만 폰트 글리프가 누락되었습니다.</strong><br/>유니코드에 정식 등재된 <code>${escapeHTML(ucd?.name || codeStr)}</code> 문자이나, 현재 기기와 <strong>${escapeHTML(targetFont)}</strong> 웹폰트에 자형이 빠져 있습니다. 아래 <strong>공식 PDF 차트</strong>에서 100% 원본 모양을 확인하세요!`;
+    } else if (status === "tofu-unknown") {
+      $("font-status-badge").textContent = `⚠️ 토푸 감지 (UCD 확인 중)`;
       $("font-status-badge").className = "badge badge-extinct";
-      tofuBox.innerHTML = `이 기기와 <strong>${escapeHTML(targetFont)}</strong> 웹폰트에서 글리프가 누락되었거나 미할당 코드입니다. 아래 <strong>공식 PDF 차트</strong>에서 100% 원본 모양을 확인해 보세요!`;
-      tofuBox.classList.remove("hidden");
+      tofuBox.className = "warning-box";
+      tofuBox.innerHTML = `글리프가 표시되지 않았습니다. 공식 UCD를 불러와 미할당 코드인지, 폰트 누락인지 확인하는 중입니다. 아래 <strong>공식 PDF 차트</strong>에서도 확인할 수 있습니다.`;
+    } else if (status === "nonchar") {
+      $("font-status-badge").textContent = `⊘ 비문자 (Noncharacter)`;
+      $("font-status-badge").className = "badge badge-control";
+      tofuBox.className = "warning-box info-unassigned";
+      tofuBox.innerHTML = `<strong>⊘ 영구 비문자 구역입니다.</strong> 프로그램 내부 처리용으로 예약되어 앞으로도 영원히 문자가 배정되지 않습니다.`;
+    } else if (status === "surrogate") {
+      $("font-status-badge").textContent = `⇄ UTF-16 서로게이트`;
+      $("font-status-badge").className = "badge badge-control";
+      tofuBox.className = "warning-box info-unassigned";
+      tofuBox.innerHTML = `<strong>⇄ UTF-16 서로게이트 코드입니다.</strong> Plane 1~16 문자를 16비트 쌍으로 인코딩하기 위한 특수 영역이라 단독 문자가 존재하지 않습니다.`;
+    } else if (status === "pua-empty" || status === "pua-rendered") {
+      $("font-status-badge").textContent = `✎ 사용자 자유 영역 (PUA)`;
+      $("font-status-badge").className = "badge badge-symbol";
+      tofuBox.className = "warning-box info-pua";
+      tofuBox.innerHTML = `<strong>✎ 사용자 자유 영역(PUA)입니다.</strong> 공식 표준 글자가 없는 빈 도화지로, 커스텀 아이콘·게임 폰트·창작 인공문자 제작자가 자유롭게 배정해 씁니다.`;
+    } else if (status === "control") {
+      $("font-status-badge").textContent = `👻 투명·제어 시각화`;
+      $("font-status-badge").className = "badge badge-control";
     } else {
-      $("font-status-badge").textContent = isControlOrInvisible(cp)
-        ? `👻 투명·제어 시각화`
-        : `✅ ${targetFont} 적용`;
-      $("font-status-badge").className = isControlOrInvisible(cp) ? "badge badge-control" : "badge badge-living";
-      tofuBox.classList.add("hidden");
+      $("font-status-badge").textContent = `✅ ${targetFont} 적용`;
+      $("font-status-badge").className = "badge badge-living";
     }
 
+    // 뜻 & 해독 카드
     if (meaningEntry) {
       $("meaning-reading-badge").textContent = meaningEntry.reading || "사전 등재";
       $("meaning-reading-badge").className = "badge badge-living";
@@ -808,7 +1164,7 @@
     extLinks.innerHTML = `
       <a class="btn btn-sm" href="${cpUrl}" target="_blank" rel="noopener">🔎 Codepoints 상세</a>
       <a class="btn btn-sm" href="${pngUrl}" target="_blank" rel="noopener">🖼️ FileFormat (PNG)</a>
-      ${!isControlOrInvisible(cp) ? `<a class="btn btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">📚 위키낱말사전</a>` : ""}
+      ${!isControlOrInvisible(cp) && status !== "unassigned" ? `<a class="btn btn-sm" href="${wikiUrl}" target="_blank" rel="noopener">📚 위키낱말사전</a>` : ""}
     `;
 
     if (block) {
@@ -837,6 +1193,14 @@
       rawRange = null;
       currentBlockIdx = index;
       currentBlockPage = Math.floor((cp - block.start) / PAGE_SIZE);
+    } else if (roadmapRes) {
+      $("script-title").textContent = `🗺️ SMP 로드맵 예약 — ${roadmapRes.koName}`;
+      $("script-era").textContent = `상태: ${roadmapRes.stage} (미할당)`;
+      $("script-region").textContent = `예약 범위: U+${roadmapRes.range}`;
+      $("script-desc").textContent = roadmapRes.desc;
+      $("script-status-badge").textContent = "🗺️ 로드맵 예약";
+      $("script-status-badge").className = "badge badge-symbol";
+      $("btn-jump-block-tab").classList.add("hidden");
     } else {
       $("script-title").textContent = "🗺️ 기타 유니코드 영역";
       $("script-era").textContent = "유니코드 표준 수록";
@@ -951,7 +1315,7 @@
   }
 
   // =========================================================
-  // 유니코드 평면표 (목록형 + 표 형식 듀얼 탐색 UI)
+  // 유니코드 평면표 (목록형 + 평면표 + SMP 로드맵 구분 표시)
   // =========================================================
   function makeRangeObj(id, label, start, end, unassigned = false) {
     const obj = { id, label, start, end, unassigned };
@@ -996,7 +1360,7 @@
 
     const hint = document.createElement("div");
     hint.className = "plane-scroll-hint";
-    hint.textContent = "← 표를 좌우로 밀어 Plane 0 ~ 16 전체 구역을 눌러 탐색하세요 →";
+    hint.textContent = "← 표를 좌우로 밀어 Plane 0 ~ 16 전체 구역과 SMP 로드맵 예약 구역을 탐색하세요 →";
     planeWrap.appendChild(hint);
 
     const scrollBox = document.createElement("div");
@@ -1007,7 +1371,7 @@
     table.innerHTML = `
       <thead>
         <tr class="plane-title-row">
-          <th colspan="11">유니코드 문자 집합의 문자 평면 (눌러서 이동)</th>
+          <th colspan="11">유니코드 문자 집합의 문자 평면 &amp; SMP 로드맵 (눌러서 이동)</th>
         </tr>
         <tr class="plane-group-row">
           <th colspan="2">기본</th>
@@ -1024,7 +1388,7 @@
         </tr>
         <tr class="plane-sub-row">
           <th colspan="2">기본 다국어 평면<br/>BMP</th>
-          <th colspan="2">보조 다국어 평면<br/>SMP</th>
+          <th colspan="2">보조 다국어 평면<br/>SMP · 로드맵</th>
           <th colspan="2">보조 표의문자 평면<br/>SIP</th>
           <th colspan="2">3차 표의문자 평면<br/>TIP</th>
           <th>(사용 안 함)</th>
@@ -1038,11 +1402,35 @@
     const tbody = table.querySelector("#plane-table-body");
     const createCell = (rangeObj, customHTML = null, extraClass = "", rowSpan = 1) => {
       const td = document.createElement("td");
-      td.className = `plane-cell${rangeObj.unassigned ? " unassigned" : ""}${extraClass ? ` ${extraClass}` : ""}`;
+      const rmZone = window.SMP_ROADMAP?.getZone(rangeObj.id) || null;
+      const isRmReserved = rmZone && rmZone.status === "reserved";
+      const isRmPartial = rmZone && rmZone.status === "partial";
+
+      const cls = [
+        "plane-cell",
+        isRmReserved ? "roadmap-reserved" : (rangeObj.unassigned ? "unassigned" : ""),
+        isRmPartial ? "roadmap-partial" : "",
+        extraClass
+      ].filter(Boolean).join(" ");
+
+      td.className = cls;
       td.dataset.rangeId = rangeObj.id;
       if (rowSpan > 1) td.rowSpan = rowSpan;
-      td.innerHTML = customHTML || escapeHTML(rangeObj.label);
-      td.title = `${rangeObj.label} (${formatCode(rangeObj.start)}~${formatCode(rangeObj.end)})`;
+
+      if (customHTML) {
+        td.innerHTML = customHTML;
+      } else if (isRmReserved) {
+        td.innerHTML = `${escapeHTML(rangeObj.label)}<small>예약</small>`;
+      } else {
+        td.textContent = rangeObj.label;
+      }
+
+      td.title = isRmReserved
+        ? `${rangeObj.label} — SMP 로드맵 예약 구역: ${rmZone.title}`
+        : isRmPartial
+          ? `${rangeObj.label} (${formatCode(rangeObj.start)}~${formatCode(rangeObj.end)}) · SMP 로드맵 예약 포함`
+          : `${rangeObj.label} (${formatCode(rangeObj.start)}~${formatCode(rangeObj.end)})`;
+
       td.addEventListener("click", () => selectPlaneRange(rangeObj, { autoLoad: true }));
       return td;
     };
@@ -1059,10 +1447,11 @@
       tr.appendChild(createCell(makeRangeObj(`${p0L}XXX`, `${p0L}XXX`, r * 0x1000, r * 0x1000 + 0xFFF)));
       tr.appendChild(createCell(makeRangeObj(`${p0R}XXX`, `${p0R}XXX`, (r + 8) * 0x1000, (r + 8) * 0x1000 + 0xFFF)));
 
+      // Plane 1: 15XXX, 19XXX는 SMP 로드맵 통째 예약 구역으로 구분 표시
       const p1L = `1${p0L}XXX`;
       const p1R = `1${p0R}XXX`;
       tr.appendChild(createCell(makeRangeObj(p1L, p1L, 0x10000 + r * 0x1000, 0x10000 + r * 0x1000 + 0xFFF, r === 5)));
-      tr.appendChild(createCell(makeRangeObj(p1R, p1R, 0x18000 + r * 0x1000, 0x18000 + r * 0x1000 + 0xFFF, false)));
+      tr.appendChild(createCell(makeRangeObj(p1R, p1R, 0x18000 + r * 0x1000, 0x18000 + r * 0x1000 + 0xFFF, r === 1)));
 
       const p2L = `2${p0L}XXX`;
       const p2R = `2${p0R}XXX`;
@@ -1103,12 +1492,31 @@
     scrollBox.appendChild(table);
     planeWrap.appendChild(scrollBox);
 
+    // 평면표 범례 + 전체 SMP 로드맵 바로가기
+    const legendBar = document.createElement("div");
+    legendBar.className = "plane-legend-bar";
+    legendBar.innerHTML = `
+      <div class="plane-legend-items">
+        <span><i class="plane-legend-dot" style="background:var(--warning);"></i>할당 구역</span>
+        <span><i class="plane-legend-dot" style="background:rgba(139,92,246,0.4);border:1px dashed #a78bfa;"></i>SMP 로드맵 예약</span>
+        <span><i class="plane-legend-dot" style="background:#a78bfa;border-radius:50%;"></i>일부 예약 포함</span>
+        <span><i class="plane-legend-dot" style="background:var(--danger);opacity:0.7;"></i>미할당</span>
+      </div>
+      ${window.SMP_ROADMAP ? `<button id="btn-plane-open-roadmap" type="button" class="btn btn-sm" style="padding:4px 9px;font-size:0.72rem;">🗺️ SMP 로드맵 전체 →</button>` : ""}
+    `;
+    planeWrap.appendChild(legendBar);
+
     const subPanel = document.createElement("div");
     subPanel.id = "plane-subblocks";
     subPanel.className = "plane-subblocks hidden";
     planeWrap.appendChild(subPanel);
 
     toolbar.insertBefore(planeWrap, $("block-gallery-meta"));
+
+    $("btn-plane-open-roadmap")?.addEventListener("click", () => {
+      window.SMP_ROADMAP?.openRoadmapTab(selectedPlaneRange?.id);
+    });
+
     applyBlockViewModeUI();
   }
 
@@ -1144,13 +1552,21 @@
     if (!panel || !rangeObj) return;
     panel.classList.remove("hidden");
 
+    const rmZone = window.SMP_ROADMAP?.getZone(rangeObj.id) || null;
     const rangeLabel = `${formatCode(rangeObj.start)}~${formatCode(rangeObj.end)}`;
+    const statusText = rmZone && rmZone.status === "reserved"
+      ? "🗺️ SMP 로드맵 예약 구역"
+      : matches.length
+        ? `등록 문자군 ${matches.length}개`
+        : "원시 코드 탐색 모드";
+
     panel.innerHTML = `
       <div class="plane-subblocks-title">
         <span>📍 구역 ${escapeHTML(rangeObj.label)} (${rangeLabel})</span>
-        <span style="font-weight:400; color:var(--text-muted); font-size:0.74rem;">${matches.length ? `등록 문자군 ${matches.length}개` : "원시 코드 탐색 모드"}</span>
+        <span style="font-weight:400; color:var(--text-muted); font-size:0.74rem;">${statusText}</span>
       </div>
       <div class="plane-subblocks-list" id="plane-subblocks-list"></div>
+      <div id="plane-roadmap-slot"></div>
     `;
 
     const list = $("plane-subblocks-list");
@@ -1182,6 +1598,41 @@
       renderBlockGallery();
     });
     list.appendChild(rawChip);
+
+    // SMP 로드맵 예약 항목이 있는 구역이면 보라색 점선 박스로 명확히 구분 표시
+    const rmSlot = $("plane-roadmap-slot");
+    if (rmSlot && rmZone && rmZone.reservations.length) {
+      rmSlot.innerHTML = `
+        <div class="plane-roadmap-box">
+          <div class="plane-roadmap-head">
+            <span>🗺️ 이 구역의 SMP 로드맵 대기·예약 문자 (${rmZone.reservations.length})</span>
+            <button type="button" class="btn btn-sm" id="btn-sub-open-rm" style="padding:3px 8px;font-size:0.7rem;">전체 로드맵 ↗</button>
+          </div>
+          ${rmZone.reservations.map((r) => `
+            <div class="plane-roadmap-item">
+              <div class="plane-roadmap-item-top">
+                <strong>${escapeHTML(r.koName)}</strong>
+                <code>U+${escapeHTML(r.range)} · ${escapeHTML(r.stage)}</code>
+              </div>
+              <p>${escapeHTML(r.desc)}</p>
+              <button type="button" class="btn btn-sm" data-rm-jump="${r.start}" style="padding:3px 8px;font-size:0.71rem;">🔬 ${formatCode(r.start)} 구경하기</button>
+            </div>
+          `).join("")}
+        </div>
+      `;
+      $("btn-sub-open-rm")?.addEventListener("click", () => {
+        window.SMP_ROADMAP?.openRoadmapTab(rmZone.id);
+      });
+      rmSlot.querySelectorAll("[data-rm-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cp = parseInt(btn.dataset.rmJump, 10);
+          $("char-input").value = formatCode(cp);
+          $("string-strip-card").classList.add("hidden");
+          switchTab("inspect");
+          inspectCodePoint(cp);
+        });
+      });
+    }
   }
 
   function selectPlaneRange(rangeObj, { autoLoad = true } = {}) {
@@ -1278,35 +1729,15 @@
       for (let cp = startCP; cp <= endCP; cp++) cpList.push(cp);
     }
 
-    // 현재 페이지 64자에 필요한 Google Fonts 서브셋 조각을 한 번에 로딩
     const pageSample = cpList.filter((cp) => !isControlOrInvisible(cp)).map(safeChar).join("") || safeChar(rangeStart);
     $("block-font-badge").textContent = `⏳ ${fontName} 로딩...`;
     await loadNotoFont(fontName, pageSample);
     $("block-font-badge").textContent = `✅ ${fontName}`;
 
-    const metaEl = $("block-gallery-meta");
-    if (isRaw) {
-      metaEl.innerHTML = `
-        <div><strong>원시 코드 탐색: ${escapeHTML(rawRange.label)}</strong> · ${formatCode(rangeStart)} ~ ${formatCode(rangeEnd)}</div>
-        <div style="margin-top:4px;">총 ${totalCount.toLocaleString()}칸${rawRange.unassigned ? " (⚠️ 현재 유니코드 미할당 구역)" : ""}</div>
-      `;
-    } else {
-      metaEl.innerHTML = `
-        <div><strong>${escapeHTML(block.koName)}</strong> · ${escapeHTML(block.era)} (${escapeHTML(block.region)})</div>
-        <div style="margin-top:6px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-          <span>총 ${totalCount.toLocaleString()}칸${meaningCPs.length ? ` (★ 뜻 등록 ${meaningCPs.length}자)` : ""}</span>
-          ${meaningCPs.length ? `<button id="btn-filter-meaning" class="btn btn-sm" type="button">${filterMeaningOnly ? "📋 전체 보기" : "★ 뜻 있는 문자만 보기"}</button>` : ""}
-        </div>
-      `;
-      const filterBtn = $("btn-filter-meaning");
-      if (filterBtn) {
-        filterBtn.addEventListener("click", () => {
-          filterMeaningOnly = !filterMeaningOnly;
-          currentBlockPage = 0;
-          renderBlockGallery();
-        });
-      }
-    }
+    // 고속 배치 토푸 감지기로 64칸의 미할당 vs 글리프 누락 정확 판별
+    const tofuChecker = createTofuChecker(fontName);
+    let pageUnassignedCount = 0;
+    let pageMissingCount = 0;
 
     const grid = $("block-grid");
     grid.innerHTML = "";
@@ -1314,18 +1745,56 @@
 
     for (const cp of cpList) {
       const hex = formatHex(cp);
+      const { status, ucd } = classifyCodePoint(cp, fontName, tofuChecker);
       const tile = document.createElement("button");
       tile.type = "button";
-      tile.className = `block-tile${cp === currentCP ? " current" : ""}`;
+
+      const extraTileClass =
+        status === "unassigned" ? " tile-unassigned" :
+        status === "missing-glyph" ? " tile-missing" :
+        status === "nonchar" || status === "surrogate" ? " tile-nonchar" :
+        status === "pua-empty" ? " tile-pua" : "";
+
+      tile.className = `block-tile${cp === currentCP ? " current" : ""}${extraTileClass}`;
+
+      if (status === "unassigned") pageUnassignedCount++;
+      if (status === "missing-glyph") pageMissingCount++;
 
       const hasMeaning = Boolean(MEANINGS[hex]);
-      const isCtrl = isControlOrInvisible(cp);
-      const display = isCtrl ? getInvisibleTag(cp) : safeChar(cp);
-      const glyphStyle = isCtrl ? 'style="font-size:0.85rem; color:var(--danger); font-family:monospace;"' : "";
+      let display = safeChar(cp);
+      let isSpecialGlyph = false;
+      let glyphStyle = "";
+
+      if (status === "control") {
+        display = getInvisibleTag(cp);
+        isSpecialGlyph = true;
+        glyphStyle = 'style="font-size:0.85rem; color:var(--danger); font-family:monospace;"';
+      } else if (status === "unassigned") {
+        display = "∅";
+        isSpecialGlyph = true;
+        tile.title = `${formatCode(cp)} — 미할당 코드 (문자 없음)`;
+      } else if (status === "missing-glyph") {
+        display = "□";
+        isSpecialGlyph = true;
+        tile.title = `${formatCode(cp)} — 글리프 누락 (실존 문자: ${ucd?.name || ""})`;
+      } else if (status === "nonchar") {
+        display = "⊘";
+        isSpecialGlyph = true;
+        tile.title = `${formatCode(cp)} — 비문자 (영구 예약)`;
+      } else if (status === "surrogate") {
+        display = "⇄";
+        isSpecialGlyph = true;
+        tile.title = `${formatCode(cp)} — UTF-16 서로게이트`;
+      } else if (status === "pua-empty") {
+        display = "PUA";
+        isSpecialGlyph = true;
+        tile.title = `${formatCode(cp)} — 사용자 자유 영역 (PUA)`;
+      }
 
       tile.innerHTML = `
+        ${status === "missing-glyph" ? '<span class="missing-dot" title="실존 문자·폰트 누락">⚠️</span>' : ""}
         ${hasMeaning ? '<span class="meaning-dot" title="상세 뜻 있음">★</span>' : ""}
-        <span class="tile-glyph" data-control="${isCtrl ? "1" : "0"}" ${glyphStyle}>${escapeHTML(display)}</span>
+        <span class="tile-glyph" data-special="${isSpecialGlyph ? "1" : "0"}" ${glyphStyle}>${escapeHTML(display)}</span>
         <span class="tile-code">${hex}</span>
       `;
       tile.addEventListener("click", () => {
@@ -1337,7 +1806,40 @@
       grid.appendChild(tile);
     }
 
-    // 레이아웃 완료 직후 초대형 글자만 타일 안에 맞춰 자동 축소
+    const legendNote = (pageUnassignedCount || pageMissingCount)
+      ? `<div class="tile-legend">
+          ${pageUnassignedCount ? `<span>∅ 미할당 ${pageUnassignedCount}칸 (문자 없음)</span>` : ""}
+          ${pageMissingCount ? `<span style="color:#fbbf24;">⚠️ 글리프 누락 ${pageMissingCount}칸 (실존 문자 · PDF 확인)</span>` : ""}
+        </div>`
+      : "";
+
+    const metaEl = $("block-gallery-meta");
+    if (isRaw) {
+      const rmZone = window.SMP_ROADMAP?.getZone(rawRange.id);
+      metaEl.innerHTML = `
+        <div><strong>원시 코드 탐색: ${escapeHTML(rawRange.label)}</strong> · ${formatCode(rangeStart)} ~ ${formatCode(rangeEnd)}</div>
+        <div style="margin-top:4px;">총 ${totalCount.toLocaleString()}칸${rmZone?.status === "reserved" ? " (🗺️ SMP 로드맵 예약 구역)" : rawRange.unassigned ? " (⚠️ 현재 유니코드 미할당 구역)" : ""}</div>
+        ${legendNote}
+      `;
+    } else {
+      metaEl.innerHTML = `
+        <div><strong>${escapeHTML(block.koName)}</strong> · ${escapeHTML(block.era)} (${escapeHTML(block.region)})</div>
+        <div style="margin-top:6px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+          <span>총 ${totalCount.toLocaleString()}칸${meaningCPs.length ? ` (★ 뜻 등록 ${meaningCPs.length}자)` : ""}</span>
+          ${meaningCPs.length ? `<button id="btn-filter-meaning" class="btn btn-sm" type="button">${filterMeaningOnly ? "📋 전체 보기" : "★ 뜻 있는 문자만 보기"}</button>` : ""}
+        </div>
+        ${legendNote}
+      `;
+      const filterBtn = $("btn-filter-meaning");
+      if (filterBtn) {
+        filterBtn.addEventListener("click", () => {
+          filterMeaningOnly = !filterMeaningOnly;
+          currentBlockPage = 0;
+          renderBlockGallery();
+        });
+      }
+    }
+
     requestAnimationFrame(() => fitBlockTileGlyphs(grid, fontName));
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
@@ -1476,7 +1978,11 @@
     $("theme-toggle").textContent = theme === "light" ? "🌙 다크" : "☀️ 라이트";
     saveStorage("unicode_pro_theme", theme);
     updateMapTiles();
-    drawGlyphCanvas($("glyph-canvas"), currentCP, activeFontName, { transparent: false, guides: showGuides });
+    drawGlyphCanvas($("glyph-canvas"), currentCP, activeFontName, {
+      transparent: false,
+      guides: showGuides,
+      status: currentVisualStatus
+    });
   }
 
   // --- 초기화 ---
@@ -1530,7 +2036,11 @@
       const exportCanvas = document.createElement("canvas");
       exportCanvas.width = 512;
       exportCanvas.height = 512;
-      drawGlyphCanvas(exportCanvas, currentCP, activeFontName, { transparent: true, guides: false });
+      drawGlyphCanvas(exportCanvas, currentCP, activeFontName, {
+        transparent: true,
+        guides: false,
+        status: currentVisualStatus
+      });
       const a = document.createElement("a");
       a.download = `unicode_${formatHex(currentCP)}.png`;
       a.href = exportCanvas.toDataURL("image/png");
@@ -1541,7 +2051,11 @@
     $("btn-toggle-guides").addEventListener("click", () => {
       showGuides = !showGuides;
       $("btn-toggle-guides").textContent = showGuides ? "📐 기준선 ON" : "📐 기준선 OFF";
-      drawGlyphCanvas($("glyph-canvas"), currentCP, activeFontName, { transparent: false, guides: showGuides });
+      drawGlyphCanvas($("glyph-canvas"), currentCP, activeFontName, {
+        transparent: false,
+        guides: showGuides,
+        status: currentVisualStatus
+      });
     });
 
     $("btn-bookmark").addEventListener("click", toggleBookmark);
@@ -1584,7 +2098,6 @@
       showToast("최근 기록을 비웠습니다.");
     });
 
-    // 화면 회전/폭 변경 시 블록 타일 크기 자동 재계산
     let resizeTimer = null;
     window.addEventListener("resize", () => {
       if (currentTab !== "block") return;
@@ -1601,6 +2114,19 @@
       const m = location.hash.match(/^#U\+([0-9A-Fa-f]{1,6})$/i);
       if (m) inspectCodePoint(parseInt(m[1], 16), { updateHash: false });
     });
+
+    // ai-helper.js의 공식 UCD DB 로딩이 끝나면 미할당/글리프 누락 판정 즉시 갱신
+    let ucdWaitTicks = 0;
+    const ucdWatcher = setInterval(() => {
+      ucdWaitTicks++;
+      if (typeof window.getUnicodeUCD === "function" && window.getUnicodeUCD(0x0041)) {
+        clearInterval(ucdWatcher);
+        inspectCodePoint(currentCP, { pushHistory: false, updateHash: false });
+        if (currentTab === "block") renderBlockGallery();
+      } else if (ucdWaitTicks > 60) {
+        clearInterval(ucdWatcher);
+      }
+    }, 250);
 
     initBlockSelector();
     buildPlaneTableUI();
