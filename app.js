@@ -1,12 +1,13 @@
 // app.js — Unicode Atlas 핵심 엔진
-// (미할당/글리프 누락 4단계 구분 + SMP 로드맵 평면표 연동 + 초대형 문자 Auto-Fit 탑재)
+// (뜻 있는 문자 랜덤 시작 + 랜덤 추천 칩/교체 + 미할당/토푸 4단계 구분 + SMP 로드맵 + 초대형 문자 Auto-Fit)
 (() => {
-  const { BLOCKS, EXTRA_PDF_BLOCKS, PRESETS, RANDOM_POOLS } = window.UNICODE_DATA;
+  const { BLOCKS, EXTRA_PDF_BLOCKS, RANDOM_POOLS } = window.UNICODE_DATA;
   const MEANINGS = window.CHAR_MEANINGS || {};
 
   // --- 상태 변수 ---
   const PAGE_SIZE = 64;
-  let currentCP = 0x132F9; // 첫 화면: 𓋹 이집트 앙크
+  const PRESET_COUNT = 10;
+  let currentCP = 0x132F9;
   let showGuides = true;
   let pdfPreviewOpen = false;
   let currentTab = "inspect";
@@ -104,6 +105,88 @@
     return "FMT";
   }
 
+  // --- 뜻 있는 문자 풀(MEANINGS) 기반 랜덤 추천 & 초기 문자 선택 ---
+  function getMeaningPool({ excludeControl = false } = {}) {
+    const pool = [];
+    for (const [hex, entry] of Object.entries(MEANINGS)) {
+      const cp = parseInt(hex, 16);
+      if (Number.isNaN(cp) || !entry || !entry.ko) continue;
+      if (excludeControl && isControlOrInvisible(cp)) continue;
+      pool.push({ cp, hex, entry });
+    }
+    return pool;
+  }
+
+  function pickRandomMeaningCP({ excludeControl = true } = {}) {
+    const pool = getMeaningPool({ excludeControl });
+    if (!pool.length) return 0x132F9;
+    return pool[Math.floor(Math.random() * pool.length)].cp;
+  }
+
+  function getShortPresetLabel(entry) {
+    if (entry.short) return entry.short;
+    const base = String(entry.ko || "")
+      .split("—")[0]
+      .replace(/\s*\([^)]*\)/g, "")
+      .trim();
+    if (base.length <= 11) return base;
+    return `${base.slice(0, 10)}…`;
+  }
+
+  function renderRandomPresets() {
+    const presetContainer = $("preset-list");
+    if (!presetContainer) return;
+
+    const pool = getMeaningPool({ excludeControl: false });
+    // Fisher-Yates 셔플
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+
+    const picked = pool.slice(0, Math.min(PRESET_COUNT, pool.length));
+    presetContainer.innerHTML = "";
+
+    picked.forEach(({ cp, entry }) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip";
+      btn.title = `${formatCode(cp)} · ${entry.ko}`;
+
+      const { block } = findBlock(cp);
+      const fontName = block?.font || "Noto Sans";
+      const shortLabel = getShortPresetLabel(entry);
+
+      if (isControlOrInvisible(cp)) {
+        btn.innerHTML = `<span class="chip-glyph">👻</span> ${escapeHTML(shortLabel)}`;
+      } else if (cp === 0xFDFD) {
+        // 비스밀라는 가로 폭이 극단적으로 길어 칩 레이아웃 보호용 아이콘 표시
+        btn.innerHTML = `<span class="chip-glyph">📜</span> ${escapeHTML(shortLabel)}`;
+      } else {
+        const ch = safeChar(cp);
+        if (block?.font) loadNotoFont(fontName, ch);
+        btn.innerHTML = `<span class="chip-glyph" style="font-family:'${escapeHTML(fontName)}','Noto Sans','Apple Color Emoji',sans-serif;">${escapeHTML(ch)}</span> ${escapeHTML(shortLabel)}`;
+      }
+
+      btn.addEventListener("click", () => {
+        $("char-input").value = formatCode(cp);
+        $("string-strip-card").classList.add("hidden");
+        switchTab("inspect");
+        inspectCodePoint(cp);
+      });
+      presetContainer.appendChild(btn);
+    });
+
+    // 추천 칩 즉시 교체 버튼
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "chip chip-refresh";
+    refreshBtn.textContent = "🔄 추천 교체";
+    refreshBtn.title = `뜻 있는 문자 ${pool.length}개 중에서 새로 뽑기`;
+    refreshBtn.addEventListener("click", () => renderRandomPresets());
+    presetContainer.appendChild(refreshBtn);
+  }
+
   // --- 특수 코드포인트 & UCD 기반 상태 분류기 ---
   function getSpecialKind(cp) {
     if ((cp >= 0xFDD0 && cp <= 0xFDEF) || (cp & 0xFFFF) === 0xFFFE || (cp & 0xFFFF) === 0xFFFF) {
@@ -173,6 +256,21 @@
     const style = document.createElement("style");
     style.id = "plane-table-styles";
     style.textContent = `
+      /* 랜덤 추천 칩 글리프 정렬 & 교체 버튼 */
+      .chip .chip-glyph {
+        display: inline-block;
+        margin-right: 3px;
+        font-size: 1em;
+        line-height: 1;
+        vertical-align: middle;
+      }
+      .chip.chip-refresh {
+        border-style: dashed !important;
+        border-color: rgba(96, 165, 250, 0.6) !important;
+        color: var(--accent) !important;
+        font-weight: 700;
+      }
+
       /* 초대형 문자 타일 이탈 방지 + 4단계 상태 구분 */
       .block-tile {
         display: flex !important;
@@ -383,7 +481,6 @@
         opacity: 0.62;
         text-decoration: line-through;
       }
-      /* 🗺️ SMP 로드맵 통째 예약 구역 (기존 구역과 확연히 구분) */
       .plane-cell.roadmap-reserved {
         background: repeating-linear-gradient(
           -45deg,
@@ -405,7 +502,6 @@
         color: #a78bfa;
         line-height: 1.1;
       }
-      /* ⚡ 일부 SMP 로드맵 예약이 포함된 할당 구역 */
       .plane-cell.roadmap-partial::after {
         content: "";
         position: absolute;
@@ -504,7 +600,6 @@
         background: rgba(96, 165, 250, 0.18);
         color: var(--accent);
       }
-      /* 평면표 내 SMP 로드맵 예약 안내 박스 */
       .plane-roadmap-box {
         margin-top: 10px;
         padding: 10px 11px;
@@ -612,7 +707,7 @@
     return cleanName;
   }
 
-  // --- 고속 배치 토푸 감지기 (64칸 블록 뷰어 및 단일 상세 공용) ---
+  // --- 고속 배치 토푸 감지기 ---
   function createTofuChecker(fontName) {
     try {
       const size = 40;
@@ -1059,7 +1154,6 @@
     const { status, ucd } = classifyCodePoint(cp, targetFont);
     currentVisualStatus = status;
 
-    // 상단 제목 & 영문 명칭
     if (meaningEntry) {
       $("char-name-display").textContent = meaningEntry.ko;
       $("char-en-name").textContent = meaningEntry.en;
@@ -1090,10 +1184,8 @@
       $("char-en-name").textContent = ucd?.name || (block ? `${block.name} (${codeStr})` : codeStr);
     }
 
-    // 캔버스 렌더링
     drawGlyphCanvas($("glyph-canvas"), cp, targetFont, { transparent: false, guides: showGuides, status });
 
-    // 상태 배지 & 4단계 안내 박스 (미할당 vs 글리프 누락 명확 분리)
     const tofuBox = $("tofu-warning");
     tofuBox.className = "warning-box hidden";
 
@@ -1140,7 +1232,6 @@
       $("font-status-badge").className = "badge badge-living";
     }
 
-    // 뜻 & 해독 카드
     if (meaningEntry) {
       $("meaning-reading-badge").textContent = meaningEntry.reading || "사전 등재";
       $("meaning-reading-badge").className = "badge badge-living";
@@ -1277,6 +1368,9 @@
 
   // --- 랜덤 유니코드 뽑기 ---
   function pickRandomCodePoint(category) {
+    if (category === "hieroglyphs") {
+      return pickRandomMeaningCP({ excludeControl: true });
+    }
     const poolKeys = Object.keys(RANDOM_POOLS);
     const chosenCat = category === "all"
       ? poolKeys[Math.floor(Math.random() * poolKeys.length)]
@@ -1447,7 +1541,6 @@
       tr.appendChild(createCell(makeRangeObj(`${p0L}XXX`, `${p0L}XXX`, r * 0x1000, r * 0x1000 + 0xFFF)));
       tr.appendChild(createCell(makeRangeObj(`${p0R}XXX`, `${p0R}XXX`, (r + 8) * 0x1000, (r + 8) * 0x1000 + 0xFFF)));
 
-      // Plane 1: 15XXX, 19XXX는 SMP 로드맵 통째 예약 구역으로 구분 표시
       const p1L = `1${p0L}XXX`;
       const p1R = `1${p0R}XXX`;
       tr.appendChild(createCell(makeRangeObj(p1L, p1L, 0x10000 + r * 0x1000, 0x10000 + r * 0x1000 + 0xFFF, r === 5)));
@@ -1492,7 +1585,6 @@
     scrollBox.appendChild(table);
     planeWrap.appendChild(scrollBox);
 
-    // 평면표 범례 + 전체 SMP 로드맵 바로가기
     const legendBar = document.createElement("div");
     legendBar.className = "plane-legend-bar";
     legendBar.innerHTML = `
@@ -1599,7 +1691,6 @@
     });
     list.appendChild(rawChip);
 
-    // SMP 로드맵 예약 항목이 있는 구역이면 보라색 점선 박스로 명확히 구분 표시
     const rmSlot = $("plane-roadmap-slot");
     if (rmSlot && rmZone && rmZone.reservations.length) {
       rmSlot.innerHTML = `
@@ -1734,7 +1825,6 @@
     await loadNotoFont(fontName, pageSample);
     $("block-font-badge").textContent = `✅ ${fontName}`;
 
-    // 고속 배치 토푸 감지기로 64칸의 미할당 vs 글리프 누락 정확 판별
     const tofuChecker = createTofuChecker(fontName);
     let pageUnassignedCount = 0;
     let pageMissingCount = 0;
@@ -1991,19 +2081,8 @@
     document.documentElement.setAttribute("data-theme", savedTheme);
     $("theme-toggle").textContent = savedTheme === "light" ? "🌙 다크" : "☀️ 라이트";
 
-    const presetContainer = $("preset-list");
-    PRESETS.forEach((p) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "chip";
-      btn.textContent = p.label;
-      btn.addEventListener("click", () => {
-        $("char-input").value = p.value;
-        switchTab("inspect");
-        handleUserInput(p.value);
-      });
-      presetContainer.appendChild(btn);
-    });
+    // 뜻 있는 문자 풀에서 랜덤 추천 칩 생성
+    renderRandomPresets();
 
     $("theme-toggle").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
@@ -2115,7 +2194,6 @@
       if (m) inspectCodePoint(parseInt(m[1], 16), { updateHash: false });
     });
 
-    // ai-helper.js의 공식 UCD DB 로딩이 끝나면 미할당/글리프 누락 판정 즉시 갱신
     let ucdWaitTicks = 0;
     const ucdWatcher = setInterval(() => {
       ucdWaitTicks++;
@@ -2132,10 +2210,14 @@
     buildPlaneTableUI();
     initMap();
 
+    // 특정 코드 공유 링크(#U+...)가 없으면 뜻 있는 문자 중 랜덤 1개로 시작
     const initialMatch = location.hash.match(/^#U\+([0-9A-Fa-f]{1,6})$/i);
-    const startCP = initialMatch ? parseInt(initialMatch[1], 16) : 0x132F9;
+    const startCP = initialMatch
+      ? parseInt(initialMatch[1], 16)
+      : pickRandomMeaningCP({ excludeControl: true });
+
     $("char-input").value = formatCode(startCP);
-    inspectCodePoint(startCP, { pushHistory: false });
+    inspectCodePoint(startCP, { pushHistory: false, updateHash: Boolean(initialMatch) });
   }
 
   document.addEventListener("DOMContentLoaded", init);
