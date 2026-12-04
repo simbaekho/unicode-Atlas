@@ -1,5 +1,5 @@
 // app.js — Unicode Atlas 핵심 엔진
-// (뜻 있는 문자 랜덤 시작 + 랜덤 추천 칩/교체 + 미할당/토푸 4단계 구분 + SMP 로드맵 + 초대형 문자 Auto-Fit)
+// (뜻 있는 문자 랜덤 시작 + 우측 하단 아이콘 교체 버튼 + 미할당/토푸 4단계 구분 + SMP 로드맵 + 초대형 문자 Auto-Fit)
 (() => {
   const { BLOCKS, EXTRA_PDF_BLOCKS, RANDOM_POOLS } = window.UNICODE_DATA;
   const MEANINGS = window.CHAR_MEANINGS || {};
@@ -16,6 +16,7 @@
   let filterMeaningOnly = false;
   let activeFontName = "Noto Sans";
   let currentVisualStatus = "ok";
+  let refreshSpinDeg = 0;
 
   // 블록 탐색 모드 ('list' | 'plane') 및 평면표 상태
   let blockViewMode = loadStorage("unicode_atlas_block_mode", "plane");
@@ -133,12 +134,43 @@
     return `${base.slice(0, 10)}…`;
   }
 
+  function ensurePresetRefreshButton(poolCount) {
+    const presetContainer = $("preset-list");
+    if (!presetContainer || !presetContainer.parentElement) return;
+
+    let bar = $("preset-refresh-bar");
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "preset-refresh-bar";
+      bar.className = "preset-refresh-bar";
+      bar.innerHTML = `
+        <button id="btn-preset-refresh" type="button" class="preset-refresh-icon-btn" aria-label="추천 문자 교체" title="추천 문자 새로 뽑기 (${poolCount}자 중 랜덤)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <polyline points="21 3 21 9 15 9"></polyline>
+          </svg>
+        </button>
+      `;
+      presetContainer.parentElement.appendChild(bar);
+
+      const btn = $("btn-preset-refresh");
+      btn.addEventListener("click", () => {
+        refreshSpinDeg += 360;
+        const svg = btn.querySelector("svg");
+        if (svg) svg.style.transform = `rotate(${refreshSpinDeg}deg)`;
+        renderRandomPresets();
+      });
+    } else {
+      const btn = $("btn-preset-refresh");
+      if (btn) btn.title = `추천 문자 새로 뽑기 (${poolCount}자 중 랜덤)`;
+    }
+  }
+
   function renderRandomPresets() {
     const presetContainer = $("preset-list");
     if (!presetContainer) return;
 
     const pool = getMeaningPool({ excludeControl: false });
-    // Fisher-Yates 셔플
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -160,8 +192,11 @@
       if (isControlOrInvisible(cp)) {
         btn.innerHTML = `<span class="chip-glyph">👻</span> ${escapeHTML(shortLabel)}`;
       } else if (cp === 0xFDFD) {
-        // 비스밀라는 가로 폭이 극단적으로 길어 칩 레이아웃 보호용 아이콘 표시
         btn.innerHTML = `<span class="chip-glyph">📜</span> ${escapeHTML(shortLabel)}`;
+      } else if (cp === 0x302E || cp === 0x302F) {
+        // 결합 방점은 칩에서 단독 깨짐 방지를 위해 점선 원(◌)과 함께 표시
+        const ch = `◌${safeChar(cp)}`;
+        btn.innerHTML = `<span class="chip-glyph">${escapeHTML(ch)}</span> ${escapeHTML(shortLabel)}`;
       } else {
         const ch = safeChar(cp);
         if (block?.font) loadNotoFont(fontName, ch);
@@ -177,14 +212,7 @@
       presetContainer.appendChild(btn);
     });
 
-    // 추천 칩 즉시 교체 버튼
-    const refreshBtn = document.createElement("button");
-    refreshBtn.type = "button";
-    refreshBtn.className = "chip chip-refresh";
-    refreshBtn.textContent = "🔄 추천 교체";
-    refreshBtn.title = `뜻 있는 문자 ${pool.length}개 중에서 새로 뽑기`;
-    refreshBtn.addEventListener("click", () => renderRandomPresets());
-    presetContainer.appendChild(refreshBtn);
+    ensurePresetRefreshButton(pool.length);
   }
 
   // --- 특수 코드포인트 & UCD 기반 상태 분류기 ---
@@ -256,7 +284,7 @@
     const style = document.createElement("style");
     style.id = "plane-table-styles";
     style.textContent = `
-      /* 랜덤 추천 칩 글리프 정렬 & 교체 버튼 */
+      /* 랜덤 추천 칩 & 카드 우측 하단 아이콘 전용 교체 버튼 */
       .chip .chip-glyph {
         display: inline-block;
         margin-right: 3px;
@@ -264,11 +292,36 @@
         line-height: 1;
         vertical-align: middle;
       }
-      .chip.chip-refresh {
-        border-style: dashed !important;
-        border-color: rgba(96, 165, 250, 0.6) !important;
-        color: var(--accent) !important;
-        font-weight: 700;
+      .preset-refresh-bar {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        margin-top: 8px;
+        margin-bottom: -4px;
+      }
+      .preset-refresh-icon-btn {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border-radius: 50%;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--accent);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+      }
+      .preset-refresh-icon-btn:hover {
+        border-color: var(--accent);
+        background: rgba(96, 165, 250, 0.16);
+      }
+      .preset-refresh-icon-btn:active {
+        transform: scale(0.92);
+      }
+      .preset-refresh-icon-btn svg {
+        transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
       }
 
       /* 초대형 문자 타일 이탈 방지 + 4단계 상태 구분 */
@@ -2081,7 +2134,7 @@
     document.documentElement.setAttribute("data-theme", savedTheme);
     $("theme-toggle").textContent = savedTheme === "light" ? "🌙 다크" : "☀️ 라이트";
 
-    // 뜻 있는 문자 풀에서 랜덤 추천 칩 생성
+    injectPlaneTableStyles();
     renderRandomPresets();
 
     $("theme-toggle").addEventListener("click", () => {
@@ -2210,7 +2263,6 @@
     buildPlaneTableUI();
     initMap();
 
-    // 특정 코드 공유 링크(#U+...)가 없으면 뜻 있는 문자 중 랜덤 1개로 시작
     const initialMatch = location.hash.match(/^#U\+([0-9A-Fa-f]{1,6})$/i);
     const startCP = initialMatch
       ? parseInt(initialMatch[1], 16)
